@@ -101,9 +101,9 @@ impl<G: Game> StrategyProfile for UniformProfile<'_, G> {
 pub struct ExploitReport {
     /// Best-response value for each player against the profile: `[player 0, player 1]`.
     pub br: [f32; 2],
-    /// Each player's unilateral gain, `br[i] - EV(i)`: what they win by deviating on
-    /// their own. In a zero-sum game the two equilibrium values cancel in the sum, so
-    /// this is exactly `br` and is produced without the extra walks.
+    /// In general-sum games each entry is the unilateral gain, `br[i] - EV(i)`.
+    /// In zero-sum games this stores `br` directly, which can be negative for
+    /// one player. Only the sum gives total gain because the two EVs cancel.
     pub gain: [f32; 2],
     /// `gain[0] + gain[1]`. The total exploitability in a zero-sum game (where it also
     /// equals `br[0] + br[1]`); **NashConv** in a general-sum one. Zero at equilibrium.
@@ -139,11 +139,17 @@ pub fn exploitability<G: Game, P: StrategyProfile>(game: &G, profile: &P) -> Exp
             br[1] - expected_value(game, 1, profile),
         ]
     };
-    debug_assert!(
-        gain[0] >= -1e-3 && gain[1] >= -1e-3,
-        "a unilateral best response cannot lose to the profile it deviates from: gain {gain:?}"
-    );
     let chips = gain[0] + gain[1];
+    // In a zero-sum game gain stores raw best-response values. Either player
+    // can have a negative value, but their sum cannot be negative (EVs cancel).
+    if game.zero_sum() {
+        debug_assert!(chips >= -1e-3, "negative total exploitability: {chips}");
+    } else {
+        debug_assert!(
+            gain[0] >= -1e-3 && gain[1] >= -1e-3,
+            "a unilateral best response cannot lose to the profile it deviates from: gain {gain:?}"
+        );
+    }
     ExploitReport { br, gain, chips, pct_of_pot: 100.0 * chips / game.root_pot() }
 }
 

@@ -65,6 +65,7 @@ const round4 = (m) => {
   return r === 0 && n !== 0 ? m : String(r);
 };
 
+mkdirSync(join(web, "public", "fixtures"), { recursive: true });
 let saved = 0;
 for (const f of ["fixture-turn.json", "fixture-river.json"]) {
   const from = join(web, "..", f);
