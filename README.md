@@ -380,3 +380,10 @@ are a separate project for the same reason.
 ## License
 
 MIT
+
+## Offline tournament hand-history review
+
+For a dependency-free, aggregate JSON review of completed CoinPoker NLH
+hand histories, see [the coach importer](coach/README.md). It validates pot and
+payout arithmetic and keeps raw inputs local. Study findings are descriptive;
+use the solver for supported heads-up postflop models, not preflop or live play.
