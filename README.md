@@ -358,6 +358,12 @@ cargo test -p engine --release verify_1m -- --ignored --nocapture   # evaluator 
 cargo test -p engine --release milestone4 -- --ignored --nocapture  # full flop solve (~3 min, ~1.5 GB)
 ```
 
+## Play a hand
+
+[PokerClaw](https://github.com/ucsandman/PokerClaw) is a separate local game against an AI opponent.
+Play a hand there, then set up a comparable spot here to study the strategy.
+There is no automatic hand import.
+
 ## Not yet implemented
 
 Aggregate reports across the 1,755 canonical flops, and preflop solving (which
