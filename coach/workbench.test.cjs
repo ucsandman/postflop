@@ -37,7 +37,7 @@ Hero collected 30 from pot
 *** SUMMARY ***
 Total pot 30
 `;
-function setup(t) {
+function setup(t,fixtureText) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'offline-review-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   function save(name,data) {
@@ -45,7 +45,7 @@ function setup(t) {
     fs.writeFileSync(file,typeof data==='string'?data:JSON.stringify(data));
     return file;
   }
-  const input=save('fixture',hand+hand.replaceAll('999991','999992'));
+  const input=save('fixture',fixtureText??[999991,999992,999993,999995,999996,1000000].map(id=>hand.replaceAll('999991',String(id))).join(''));
   const run=(...args)=>execFileSync(process.execPath,[cli,flag,...args],{encoding:'utf8'});
   const packet=(name,...flags)=>save(name,execFileSync(process.execPath,
     [path.join(__dirname,'coinpoker-review.cjs'),flag,...flags,input],{encoding:'utf8'}));
@@ -56,7 +56,7 @@ function setup(t) {
   const g=save('g',grades);
   const l=save('l',run('lock',d,g));
   const o=packet('o','--study-outcomes'),a=packet('a');
-  return {run,d,data,g,l,o,a,save};
+  return {run,d,data,g,l,o,a,save,packet};
 }
 
 test('real importer through CLI, private blind queue and offline report',t=>{
@@ -68,10 +68,10 @@ test('real importer through CLI, private blind queue and offline report',t=>{
   const first=blind.split('### '+data.decisions.find(x=>x.street==='flop').id)[1].split(/##/)[0];
   assert.doesNotMatch(first,/8h|3d/);
   const report=run('report',d,l,o,a);
-  assert.match(report,/9 unknown \(1 hypotheses of 10\)/);
-  assert.match(report,/position BB \| 2/);
-  assert.match(report,/month 2026\/01 \| 2/);
-  assert.match(report,/stack 10-20bb \| 2/);
+  assert.match(report,/5 unknown \(1 hypotheses of 6\)/);
+  assert.match(report,/position BB \| 6/);
+  assert.match(report,/month 2026\/01 \| 6/);
+  assert.match(report,/stack 10-20bb \| 6/);
   assert.doesNotMatch(report,/https?:|!\[|<script|999991|Fiction|Jc|Jh/);
   data.decisions.reverse();
   assert.equal(run('queue',save('reverse',data)),blind);
@@ -121,9 +121,82 @@ test('native saved-tree evidence requires exact model, combo, action and reach',
     {id:data.decisions.find(x=>x.street==='turn').id}]) assert.throws(()=>evaluate(patch));
   const changed=JSON.parse(fs.readFileSync(o));
   Object.assign(changed.outcomes.find(x=>x.id===river.id).chosen,{action:'bet',chipsAdded:9,streetTotalChips:9});
-  assert.throws(()=>evaluate({},save('changed',changed)),/exact action/);
+  assert.throws(()=>evaluate({},save('changed',changed)),/outcome content/);
+  const unavailable=setup(t,hand.replaceAll('999991','999992').replace('Hero: checks\nFiction: bets 10\nHero: calls 10','Hero: bets 9\nFiction: calls 9').replaceAll(' 30',' 28'));
+  const tree=save('off-tree',[{...model,id:unavailable.data.decisions[0].id}]);
+  assert.throws(()=>main([flag,'report',unavailable.d,unavailable.l,unavailable.o,unavailable.a,tree]),/exact action/);
   const altered=JSON.parse(fs.readFileSync(fixture));
+  altered.meta.exploitability_chips=10;
+  const inconsistent=save('inconsistent',altered);
+  assert.throws(()=>evaluate({solution:inconsistent,sha256:createHash('sha256').update(fs.readFileSync(inconsistent)).digest('hex')}),/Inconsistent/);
   altered.meta.exploitability_pct_of_pot=25;
   const solution=save('unconverged',altered);
   assert.throws(()=>evaluate({solution,sha256:createHash('sha256').update(fs.readFileSync(solution)).digest('hex')}),/unconverged/);
+});
+
+test('one blind spot per hand, safe quality labels and deterministic street coverage',t=>{
+  const unsupported=hand.replace('#999991: NLH','#555555: PrivateLabel');
+  const {data,o,run,d,l,a}=setup(t,hand+unsupported);
+  assert.equal(data.decisions.length,1);
+  assert.equal(data.quality.unsupported_other,1);
+  assert.doesNotMatch(JSON.stringify(data),/PrivateLabel|555555|999991|Fiction|3d|8h|Jc|Jh|chosen/);
+  assert.match(run('report',d,l,o,a),/1 hypotheses of 1/);
+  const {StudySampler}=require('./study-sampler.cjs');
+  const seen=new Set();
+  for(let i=0;i<64;i++){
+    const sampler=new StudySampler({seed:'fixture'+i});
+    for(let ordinal=1;ordinal<=5;ordinal++)sampler.offer({handId:'1',tournamentId:'1',ordinal,
+      packet:{street:'river'},cohort:'same',chosen:{action:'check'},result:{}});
+    const rows=sampler.render('outcomes',{}).outcomes;
+    assert.equal(rows.length,1);
+    seen.add(rows[0].decisionOrdinal);
+  }
+  assert.equal(seen.size,5);
+});
+
+test('fractional chips preserve importer rounding at half a ten-thousandth BB',t=>{
+  const small=hand.replace('(1/2)','(0.16/0.32)').replaceAll('(25 in chips)','(2.13 in chips)')
+    .replace('small blind 1','small blind 0.16').replace('big blind 2','big blind 0.32')
+    .replace('raises 3 to 5','raises 0.68 to 1').replace('calls 3','calls 0.68')
+    .replaceAll(' 10\n',' 1\n').replaceAll(' 30',' 4');
+  const {data,run,d,l,o,a}=setup(t,small);
+  assert.equal(data.decisions[0].effectiveRemainingBB,3.5313);
+  assert.match(run('report',d,l,o,a),/1 hypotheses of 1/);
+});
+
+test('schema 1 and 2 join the locked sample and fail on inconsistent coverage or receipt',t=>{
+  const {data,d,l,o,a,save,run,packet}=setup(t);
+  const raw=JSON.parse(fs.readFileSync(a));
+  const {coverage,clusters,tournamentContext,measures,datasetDigest,...common}=raw;
+  // New importers add the digest to both explicit aggregate versions.
+  if (datasetDigest && raw.schemaVersion===1) {
+    for (const version of [1,2]) {
+      const actual=packet('actual'+version,'--v'+version);
+      assert.ok(run('report',d,l,o,actual).includes('schema '+version+' · Accepted dataset receipt matched'));
+    }
+  }
+  const v1={...common,schemaVersion:1};
+  const n=raw.quality.valid_NLH;
+  const v2={...common,schemaVersion:2,datasetDigest:data.datasetDigest,
+    coverage:coverage??{headers:n,accepted:n,acceptedMonths:raw.months,
+      files:[{status:'read',sha256:'a'.repeat(64),accepted:n}]},
+    clusters:clusters??{rollups:{overall:{hands:n,tournaments:n}}},
+    tournamentContext:tournamentContext??{stage:'unknown',ICM:'unknown',PKO:'unknown'},
+    measures:measures??{netBB:'Observed whole hand'}};
+  assert.match(run('report',d,l,o,save('v1',v1)),/schema 1 · No dataset receipt/);
+  assert.match(run('report',d,l,o,save('v2',v2)),/schema 2 · Accepted dataset receipt matched/);
+  const attempt=ag=>main([flag,'report',d,l,o,save('bad',ag)]);
+  for(const ag of [v1,v2])assert.throws(()=>attempt({...ag,datasetDigest:'0'.repeat(64)}),/receipt mismatch/);
+  assert.throws(()=>attempt({...v1,schemaVersion:2}));
+  assert.throws(()=>attempt({...v2,schemaVersion:1}));
+  assert.throws(()=>attempt({...v2,schemaVersion:3}));
+  assert.throws(()=>attempt({...v2,coverage:{...v2.coverage,accepted:0}}));
+  const changed=JSON.parse(fs.readFileSync(o));
+  changed.outcomes[0].result.wholeHandNetBB+=1;
+  assert.throws(()=>main([flag,'report',d,l,save('result',changed),a]),/content receipt/);
+  changed.outcomeDigest=require('./grade-review.cjs').outcomeReceipt(changed.outcomes);
+  assert.throws(()=>main([flag,'report',d,l,save('result',changed),a]),/content receipt/);
+  const big=save('big','');
+  fs.truncateSync(big,32*1024*1024+1);
+  assert.throws(()=>main([flag,'queue',big]),/bounded/);
 });
