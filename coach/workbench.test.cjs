@@ -271,3 +271,31 @@ test('balanced pot cannot substitute for the exact short-blind refund',t=>{
   assert.equal(data.quality.illegal_state,3);
   assert.equal(data.decisions.length,1);
 });
+
+test('a later fold leaves only the matched part of a nominal call in the pot',t=>{
+  const losing=id=>shortBlind(id,'button').replace('Hero collected','Short collected');
+  const missing=losing(8202).replace('Hero: RETURN 30\n','').replaceAll('220','250');
+  const short=losing(8203).replace('RETURN 30','RETURN 29').replaceAll('220','221');
+  const excess=losing(8204).replace('RETURN 30','RETURN 31').replaceAll('220','219');
+  const {data,run,d,l,o,packet}=setup(t,losing(8201)+missing+short+excess);
+  assert.equal(data.quality.valid_NLH,1);
+  assert.equal(data.quality.unreconciled,3);
+  assert.equal(data.decisions.length,1);
+  const rows=JSON.parse(fs.readFileSync(o)).outcomes;
+  assert.deepEqual(rows.map(row=>row.sourceHandId),['8201']);
+  assert.equal(rows[0].result.wholeHandNetBB,-0.8);
+  for(const version of [1,2]){
+    const aggregate=packet('refund'+version,'--v'+version);
+    assert.equal(JSON.parse(fs.readFileSync(aggregate)).groups.overall.netBB,-0.8);
+    assert.match(run('report',d,l,o,aggregate),/Accepted dataset receipt matched/);
+  }
+});
+
+test('a valid-looking card edit before locking invalidates the imported decision receipt',t=>{
+  const {data,g,save}=setup(t);
+  const grades=JSON.parse(fs.readFileSync(g));
+  data.decisions[0].heroCards=['9c','9d'];
+  const file=save('edited',data);
+  assert.throws(()=>main([flag,'lock',file,g]),/decision content receipt/i);
+  assert.throws(()=>require('./grade-review.cjs').lock(data,grades),/decision content receipt/i);
+});
