@@ -403,3 +403,68 @@ test('blind quality retains known validation faults while suppressing private ga
  assert.equal(blind.quality.unsupported_other,1);
  assert.doesNotMatch(JSON.stringify(blind),/private-game-label/);
 });
+
+// All three forced posts leave no chips behind. The blind seats have
+// already paid their antes, and only Hero has a voluntary decision.
+const forced=String.raw`CoinPoker Hand #701: NLH (0.25/0.50/0.05) 2031/04/12 14:00:00 EST
+Tournament 'Fictional Fractional Posts' '701' 4-max Seat #1 is the button
+Seat 1: FictionButton (0.03 in chips)
+Seat 2: FictionSmall (0.22 in chips)
+Seat 3: FictionBig (0.22 in chips)
+Seat 4: Hero (9.75 in chips)
+FictionButton: posts ante 0.03 ALLIN
+FictionSmall: posts ante 0.05
+FictionBig: posts ante 0.05
+Hero: posts ante 0.05
+FictionSmall: posts small blind 0.17 ALLIN
+FictionBig: posts big blind 0.17 ALLIN
+*** HOLE CARDS ***
+Dealt to Hero [8c 8h]
+Hero: calls 0.17
+*** FLOP *** [8d 5c 3h]
+*** TURN *** [8d 5c 3h] [4c]
+*** RIVER *** [8d 5c 3h 4c] [Ts]
+*** SHOWDOWN ***
+Hero collected 0.69 from pot
+*** SUMMARY ***
+Total pot 0.69
+`;
+test('annotated fractional ante and short blinds reconcile like their plain equivalents',t=>{
+ const plain=run(t,forced.replaceAll(' ALLIN',''));
+ assert.equal(plain.coverage.accepted,1);
+ const annotated=run(t,forced);
+ const spelled=run(t,forced.replace('0.03 ALLIN','0.03 and is all-in')
+   .replace('0.17 ALLIN','0.17 all in').replace('0.17 ALLIN','0.17 all-in'));
+ assert.deepEqual(spelled.groups,plain.groups);
+ assert.equal(annotated.coverage.accepted,1);
+ assert.deepEqual(annotated.groups,plain.groups);
+ assert.equal(annotated.groups.overall.netBB,0.94);
+ assert.notEqual(annotated.datasetDigest,plain.datasetDigest);
+});
+test('an annotated forced post must consume exactly the remaining stack',t=>{
+ const cases=[
+   ['FictionButton','0.03','0.02','0.04'],
+   ['FictionSmall','0.22','0.21','0.23'],
+   ['FictionBig','0.22','0.21','0.23']
+ ].flatMap(([name,original,less,more])=>[less,more].map(stack=>
+   forced.replace(name+' ('+original,name+' ('+stack)));
+ const d=run(t,cases.map((hand,i)=>hand.replace('#701:','#'+(710+i)+':')).join(''));
+ assert.equal(d.coverage.quarantined,6);
+ assert.equal(d.quality.allin_mismatch,6);
+});
+test('forced-post annotation cannot excuse junk, invalid amounts or annotated calls',t=>{
+ const cases=['0.03 ALLIN junk','0.03 and is all-in junk','0.03 all_in','0.03 is ALLIN','0.03 ALLIN ALLIN','0.03junk ALLIN','0.030 ALLIN','0.03  ALLIN','0.03 ALLIN ']
+   .map(token=>forced.replace('0.03 ALLIN',token));
+ cases.push(forced.replace('calls 0.17','calls 0.17 ALLIN'));
+ const d=run(t,cases.map((hand,i)=>hand.replace('#701:','#'+(730+i)+':')).join(''));
+ assert.equal(d.coverage.quarantined,cases.length);
+ assert.equal(d.quality.invalid_amount,cases.length);
+});
+
+test('a valid full post with chips behind cannot be labelled all-in',t=>{
+ const cases=['Hero: posts ante 10','fictional-SB: posts small blind 50','fictional-BB: posts big blind 100']
+   .map((post,i)=>A.replace('#1:','#'+(760+i)+':').replace(post,post+' ALLIN'));
+ const d=run(t,cases.join(''));
+ assert.equal(d.coverage.accepted,0);
+ assert.deepEqual(d.coverage.reasonCombinations,{allin_mismatch:3});
+});
