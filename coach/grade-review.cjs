@@ -5,6 +5,25 @@ const fs=require('node:fs');
 const {createHash}=require('node:crypto');
 
 const hash=x=>createHash('sha256').update(JSON.stringify(canonical(x))).digest('hex');
+const outcomeReceipt=rows=>hash(['outcomes-v1',rows]);
+function readLocal(file,limit=32*1024*1024){
+ requireThat(typeof file==='string'&&!/^[\\/]{2}|^[a-z]+:\/\//i.test(file),'Expected local file');
+ const stat=fs.statSync(file);
+ requireThat(stat.isFile()&&stat.size<=limit,'Expected bounded regular file');
+ const fd=fs.openSync(file,'r');
+ try{
+  const size=fs.fstatSync(fd).size;
+  requireThat(size===stat.size,'File changed');
+  const buf=Buffer.alloc(size);
+  let pos=0;
+  while(pos<size){
+   const n=fs.readSync(fd,buf,pos,size-pos,null);
+   requireThat(n>0,'Truncated file');
+   pos+=n;
+  }
+  return buf;
+ }finally{fs.closeSync(fd);}
+}
 function canonical(value){
  if(Array.isArray(value))return value.map(canonical);
  if(value!==null&&typeof value==='object'){
@@ -31,6 +50,8 @@ function sameIds(a,b){return a.size===b.size&&[...a.keys()].every(id=>b.has(id))
 function validatePacket(d){
  requireThat(d&&d.schemaVersion===1&&d.mode==='decisions'&&Array.isArray(d.decisions)&&!Object.hasOwn(d,'outcomes'),'expected a blind decisions file, not outcomes');
  requireThat(idPattern.test(d.datasetDigest||'')&&idPattern.test(d.pairingDigest||''),'missing decision receipt');
+ if(d.sampling||d.outcomeDigest!==undefined)
+  requireThat(typeof d.outcomeDigest==='string'&&idPattern.test(d.outcomeDigest),'regenerate blind packet with outcome receipt');
  const map=indexed(d.decisions,'decisions');
  requireThat(map.size>0,'no sampled decisions to review');
  for(const p of map.values()){
@@ -58,6 +79,7 @@ function lock(decisions,grades){
   rows.push({id,cohort:d.get(id).cohort,status:grade.status,preferredActions:grade.preferredActions.slice().sort(),rationale:grade.rationale,assumptions:grade.assumptions.slice()});
  }
  const payload={schemaVersion:1,mode:'locked_review',pairingDigest:decisions.pairingDigest,datasetDigest:decisions.datasetDigest,decisionDigest:hash(decisions),grades:rows,
+  ...(decisions.outcomeDigest?{outcomeDigest:decisions.outcomeDigest}:{}),
   notice:'Reviewer hypotheses, not verified solver EV. This digest detects accidental edits, not malicious rewriting or external authenticity.'};
  return {...payload,reviewDigest:hash(payload)};
 }
@@ -69,6 +91,10 @@ function unblind(sealed,outcomes){
  requireThat(sealed.pairingDigest===outcomes.pairingDigest&&sealed.datasetDigest===outcomes.datasetDigest,'decision/outcome pairing receipt mismatch');
  const g=indexed(sealed.grades,'locked grades'),o=indexed(outcomes.outcomes,'outcomes');
  requireThat(sameIds(g,o),'outcomes must match every locked decision exactly once');
+ if(sealed.outcomeDigest||outcomes.sampling||outcomes.outcomeDigest){
+  requireThat(sealed.outcomeDigest===outcomes.outcomeDigest&&sealed.outcomeDigest===outcomeReceipt(outcomes.outcomes),'outcome content receipt mismatch');
+  requireThat(new Set(outcomes.outcomes.map(x=>x.sourceHandId)).size===o.size,'repeated hand in outcomes');
+ }
  const total={sampled:g.size,unknown:0,agreement:0,disagreement:0},cohorts=new Map(),rows=[];
  for(const id of [...g.keys()].sort()){
   const grade=g.get(id),observed=o.get(id);
@@ -93,8 +119,8 @@ function main(){
  if(!args.includes('--confirm-client-closed'))throw Error('Close the poker client completely before study, then supply --confirm-client-closed.');
  const [mode,first,second,...rest]=args.filter(a=>a!=='--confirm-client-closed');
  if(rest.length||!first||!second||!['lock','unblind'].includes(mode))throw Error('Usage: node coach/grade-review.cjs --confirm-client-closed lock decisions.json grades.json | unblind locked-review.json outcomes.json');
- const a=JSON.parse(fs.readFileSync(first,'utf8')),b=JSON.parse(fs.readFileSync(second,'utf8'));
+ const a=JSON.parse(readLocal(first)),b=JSON.parse(readLocal(second));
  console.log(JSON.stringify(mode==='lock'?lock(a,b):unblind(a,b)));
 }
-if(require.main===module){try{main();}catch(e){console.error('Review error: '+e.message);process.exitCode=1;}}
-module.exports={lock,unblind};
+if(require.main===module){try{main();}catch(e){console.error(e.name==='Error'&&!e.code?'Review error: '+e.message:'Invalid local review file');process.exitCode=1;}}
+module.exports={lock,unblind,outcomeReceipt,readLocal};

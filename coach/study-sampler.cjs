@@ -3,6 +3,20 @@
 // completed-history input and stdout. Sampling never uses realized results.
 const {createHash}=require('node:crypto');
 
+const {outcomeReceipt}=require('./grade-review.cjs');
+const samplingMethod='one decision per hand by seeded rank; context/action-balanced; one tournament per stratum; not a representative estimate';
+const flags=new Set(('headers duplicate valid_NLH invalid_header oversized invalid_date invalid_blind invalid_tournament '+
+  'incomplete missing_blind position_mismatch unreconciled unknown_action illegal_state pot_mismatch payout_mismatch '+
+  'unsupported_PLO unsupported_non_tournament unsupported_other').split(' '));
+function safeQuality(quality){
+  const clean={};
+  for(const [key,n] of Object.entries(quality)){
+    if(!Number.isSafeInteger(n)||n<0)throw Error('Invalid quality count');
+    const label=flags.has(key)||/^unsupported_PLO [456]$/.test(key)?key:'unsupported_other';
+    clean[label]=(clean[label]||0)+n;
+  }
+  return clean;
+}
 const stackBand=bb=>bb<=10?'<=10':bb<=20?'10-20':bb<=40?'20-40':'>40';
 const sizeBand=bb=>bb<=2.01?'<=2':bb<=2.51?'2-2.5':bb<=3.01?'2.5-3':'>3';
 const digest=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -17,7 +31,7 @@ class StudySampler {
     if(!Number.isInteger(perStratum)||perStratum<1||perStratum>20)throw Error('Study limit must be 1–20');
     if(!Number.isInteger(maxSamples)||maxSamples<1||maxSamples>1000)throw Error('Study maximum must be 1–1000');
     this.seed=seed;this.perStratum=perStratum;this.maxSamples=maxSamples;
-    this.buckets=new Map();this.eligible=0;this.skipped=0;
+    this.buckets=new Map();this.eligibleHands=0;
     this.accepted=0;this.datasetAccumulator=Buffer.alloc(32);
   }
   observeAccepted(lines){
@@ -28,13 +42,24 @@ class StudySampler {
     this.accepted++;
   }
   offer({handId,tournamentId,ordinal,cohort,packet,chosen,result}) {
-    if(!packet){this.skipped++;return;}
-    this.eligible++;
+    if(!packet)return;
+    // The streaming importer offers each accepted hand contiguously. Pick a
+    // single candidate before stratifying, independent of actions and results.
+    if(this.pending && this.pending.handId!==handId)this.flush();
+    const rank=digest(this.seed,'blind-choice-v2',handId,ordinal);
+    if(!this.pending || rank<this.pending.rank)
+      this.pending={rank,handId,tournamentId,ordinal,cohort,packet,chosen,result};
+  }
+  flush(){
+    if(!this.pending)return;
+    const {handId,tournamentId,ordinal,cohort,packet,chosen,result}=this.pending;
+    this.pending=null;
+    this.eligibleHands++;
     // Action is used only to diversify the private sampling strata. It is kept
     // out of the blind packet, and never ranked by result, magnitude or winner.
     const stratum=JSON.stringify([cohort,chosen.action]);
     const order=digest(this.seed,'sample-rank-v1',handId,ordinal);
-    const id=digest(this.seed,'sample-id-v1',handId,ordinal);
+    const id=digest(this.seed,'sample-hand-v2',handId);
     const item={id,order,tournamentId,packet:{id,...packet},outcome:{id,sourceHandId:handId,decisionOrdinal:ordinal,chosen,result}};
     let rows=this.buckets.get(stratum)||[];
     const existing=rows.findIndex(row=>row.tournamentId===tournamentId);
@@ -45,6 +70,7 @@ class StudySampler {
     this.buckets.set(stratum,rows);
   }
   select(){
+    this.flush();
     // Round-robin across strata, with seeded order; independent of input order.
     // Limit output while preserving broad context coverage.
     const buckets=[...this.buckets.entries()].sort((a,b)=>digest(this.seed,a[0]).localeCompare(digest(this.seed,b[0])));
@@ -56,15 +82,18 @@ class StudySampler {
       }
     }
     // Final ordering is by an unrelated opaque hash, not by action or outcome.
+    if(new Set(selected.map(x=>x.id)).size!==selected.length)throw Error('Repeated hand in blind study');
     return selected.sort((a,b)=>a.id.localeCompare(b.id));
   }
   render(mode,quality){
     const selected=this.select();
     const datasetDigest=digest('accepted-hand-set-v1',this.accepted,this.datasetAccumulator.toString('hex'));
-    const pairingDigest=digest('study-pair-v1',datasetDigest,this.seed,this.perStratum,this.maxSamples,selected.map(x=>x.id));
-    const meta={schemaVersion:1,mode,datasetDigest,pairingDigest,scope:'private completed-hand personal study; no live use',quality,
-      sampling:{method:'deterministic hash rank; context/action-balanced; one tournament per stratum; not a representative estimate',eligibleDecisions:this.eligible,skippedMalformed:this.skipped,selected:selected.length,perStratum:this.perStratum,maxSamples:this.maxSamples}};
-    return mode==='decisions'?{...meta,decisions:selected.map(x=>x.packet)}:{...meta,outcomes:selected.map(x=>x.outcome)};
+    const outcomes=selected.map(x=>x.outcome);
+    const outcomeDigest=outcomeReceipt(outcomes);
+    const pairingDigest=digest('study-pair-v2',outcomeDigest,datasetDigest,this.seed,this.perStratum,this.maxSamples,selected.map(x=>x.id));
+    const meta={schemaVersion:1,mode,datasetDigest,pairingDigest,outcomeDigest,scope:'private completed-hand personal study; no live use',quality:safeQuality(quality),
+      sampling:{method:samplingMethod,eligibleHands:this.eligibleHands,selected:selected.length,perStratum:this.perStratum,maxSamples:this.maxSamples}};
+    return mode==='decisions'?{...meta,decisions:selected.map(x=>x.packet)}:{...meta,outcomes};
   }
 }
 
@@ -105,4 +134,4 @@ function streetRoot({seats,active,players,button,pot,board}){
   const behind=order.map(p=>players.get(p.player).stack-players.get(p.player).tot);
   return {activeCount:2,pot,effective:Math.min(...behind),heroRole:order[0].player==='Hero'?'OOP':'IP',board:board.slice()};
 }
-module.exports={StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips,bbs};
+module.exports={safeQuality,samplingMethod,StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips,bbs};
