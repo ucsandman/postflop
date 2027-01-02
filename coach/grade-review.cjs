@@ -6,6 +6,11 @@ const {createHash}=require('node:crypto');
 
 const hash=x=>createHash('sha256').update(JSON.stringify(canonical(x))).digest('hex');
 const outcomeReceipt=rows=>hash(['outcomes-v1',rows]);
+// Both exports can compute this from the same selected blind rows. The
+// private seed is already represented by seed-derived opaque hand IDs.
+function pairingReceipt({datasetDigest,outcomeDigest,sampling,decisions}){
+ return hash(['study-pair-v3',datasetDigest,outcomeDigest,sampling,decisions]);
+}
 function readLocal(file,limit=32*1024*1024){
  requireThat(typeof file==='string'&&!/^[\\/]{2}|^[a-z]+:\/\//i.test(file),'Expected local file');
  const stat=fs.statSync(file);
@@ -52,6 +57,8 @@ function validatePacket(d){
  requireThat(idPattern.test(d.datasetDigest||'')&&idPattern.test(d.pairingDigest||''),'missing decision receipt');
  if(d.sampling||d.outcomeDigest!==undefined)
   requireThat(typeof d.outcomeDigest==='string'&&idPattern.test(d.outcomeDigest),'regenerate blind packet with outcome receipt');
+ if(d.sampling||d.outcomeDigest!==undefined)
+  requireThat(d.pairingDigest===pairingReceipt(d),'decision content receipt mismatch; regenerate study packets');
  const map=indexed(d.decisions,'decisions');
  requireThat(map.size>0,'no sampled decisions to review');
  for(const p of map.values()){
@@ -123,4 +130,4 @@ function main(){
  console.log(JSON.stringify(mode==='lock'?lock(a,b):unblind(a,b)));
 }
 if(require.main===module){try{main();}catch(e){console.error(e.name==='Error'&&!e.code?'Review error: '+e.message:'Invalid local review file');process.exitCode=1;}}
-module.exports={lock,unblind,outcomeReceipt,readLocal};
+module.exports={lock,unblind,outcomeReceipt,pairingReceipt,readLocal};

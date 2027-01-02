@@ -44,7 +44,11 @@ and grade packets retain schema 1.
 * Street boards extend the previous visible cards. Check for collisions
   with Hero and explicit two-card reveals. Multiple runouts, inconsistent
   boards, ambiguous amount suffixes and unknown action syntax are quarantined.
-* Main and side pot awards reconcile in total. The importer cannot certify
+* Recorded returns must equal the unmatched street commitment, including
+  folded contributions when computing the match. Contested pots cannot
+  carry unmatched chips to another street or award. Stack limits are exact
+  even where pot reconciliation allows rounding. Main and side pot awards
+  reconcile in total. The importer cannot certify
   side-pot eligibility, showdown winners, complete turn order, minimum raise
   or reopening rules. A reconciled hand has passed these checks only.
 
@@ -185,8 +189,10 @@ and method before reading outcomes. Do not ask the reviewer to invent missing
 payout data, range information, future cards or solver results. The outcomes
 file then joins by opaque ID and supplies the source hand ID, recorded choice
 and whole-hand result. Both files carry an identical **pairingDigest** over the
-accepted-hand receipt, seed, settings and selected IDs. Reject a mismatched
-pair. The receipt helps detect mismatches; it is not a signature or proof of
+accepted-hand receipt, outcome digest, sampling settings and ordered blind
+rows including seed-derived IDs. Regenerate both packets and the grade
+template for this version before beginning a review. Keep the original
+decision order for locking. Reject a mismatched pair. The receipt helps detect mismatches; it is not a signature or proof of
 export authenticity.
 
 For supported heads-up postflop packets, the solver block provides board,

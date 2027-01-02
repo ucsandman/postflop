@@ -384,3 +384,22 @@ test('ambiguous formats stay out of the accepted dataset',t=>{
  assert.equal(d.coverage.reasons.ambiguous_ante,1);
  assert.ok(d.coverage.reasons.open_round>=1);
 });
+
+test('folded seats cannot reclaim matched chips, even with adjusted pot and payout',t=>{
+ const folded=A.replace('Hero: RETURN 100','Hero: RETURN 100\nfictional-BB: RETURN 100').replaceAll('280','180');
+ const result=run(t,folded);
+ assert.equal(result.coverage.quarantined,1);
+ assert.equal(result.quality.illegal_state,1);
+});
+test('pot tolerance cannot authorize even a one-hundredth stack overrun',t=>{
+ const stack=amount=>B.replace('Hero (3,000','Hero ('+amount);
+ assert.equal(run(t,stack('410.00')).coverage.accepted,1);
+ assert.equal(run(t,stack('409.99')).quality.illegal_state,1);
+});
+
+test('blind quality retains known validation faults while suppressing private game labels',t=>{
+ const blind=run(t,A+B.replaceAll('Jd','Qs')+C.replace('NLH','private-game-label'),decisions);
+ assert.equal(blind.quality.invalid_cards,1);
+ assert.equal(blind.quality.unsupported_other,1);
+ assert.doesNotMatch(JSON.stringify(blind),/private-game-label/);
+});

@@ -71,7 +71,14 @@ function finish(lines,large,flag){
  function bringIn(){
    return preflopBringIn(bb,seats.filter(s=>active.has(s.player)).map(s=>({put:s.put,behind:s.stack-s.tot})));
  }
- function closeRound(){
+ // Folded seats still contribute to the amount matched on this street.
+ function excess(p){
+   const matched=Math.max(0,...seats.filter(s=>s!==p).map(s=>s.put));
+   return Math.max(0,p.put-matched);
+ }
+ function closeRound(settled=true){
+   // A walk can be recorded with the full blind in the sole winner's pot.
+   if(settled&&active.size>1&&seats.some(p=>excess(p)>0))violations++;
    if(active.size<2)return;
    const live=seats.filter(p=>active.has(p.player)&&p.tot<p.stack);
    if(live.some(p=>p.put<streetMax||(live.length>1&&!acted.has(p.player))))faults.add('open_round');
@@ -119,7 +126,7 @@ function finish(lines,large,flag){
     streetMax=bringIn();
     continue;
   }
-  if(line.startsWith('*** SHOWDOWN')){closeRound();showdown=true;continue;}
+  if(line.startsWith('*** SHOWDOWN')){closeRound(false);showdown=true;continue;}
   m=line.match(/^(.+) collected ([\d,.]+) from (?:pot|main pot|side pot|side-pot)(?:[ -]#?\d+)?$/);if(m){
    closeRound();showdown=true;
    let who=players.get(m[1]);let amount=money(m[2]);
@@ -164,7 +171,8 @@ function finish(lines,large,flag){
    continue;
   }
   if(kind==='RETURN'){
-   closeRound();
+   closeRound(false);
+   if(!active.has(name)||allCollected>0||amount!==excess(p))violations++;
    if(sampler)studyHistory.push({street,actor:positionOf(name),action:'return',chipsAdded:-chips(amount),streetTotalChips:chips(p.put-amount),token:null});
    p.tot-=amount;p.put-=amount;pot-=amount;
    streetMax=Math.max(...seats.map(seat=>seat.put));if(p.tot<0||p.put<0)violations++;continue;
@@ -265,7 +273,7 @@ function finish(lines,large,flag){
   if(action==='fold')active.delete(name);
   if(street==='pre'){if(action==='raise'||action==='bet'){raises++;openers.push(name);afterOpenCalls=0;if(raises===1)openSize=(p.put+delta)/bb;}else if(action==='call'){if(raises===0)limps++;else afterOpenCalls++;}}
   if(action==='raise'||action==='bet'){streetAgg=name;betBand=action==='bet'?fraction(delta/potBefore):'raise';}
-  if(delta){p.put+=delta;p.tot+=delta;pot+=delta;streetMax=Math.max(streetMax,p.put);if(p.tot>p.stack+2)violations++;}
+  if(delta){p.put+=delta;p.tot+=delta;pot+=delta;streetMax=Math.max(streetMax,p.put);if(p.tot>p.stack)violations++;}
   if(street==='pre'&&streetMax<=bb)streetMax=bringIn();
   lastAction={name,action,events};
  }

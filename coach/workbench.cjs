@@ -2,7 +2,7 @@
 // Blind commands take one packet only. The report replays the original lock
 // before opening either results file or inspecting any saved solution.
 const {isDeepStrictEqual: same} = require('node:util');
-const {lock, unblind, readLocal} = require('./grade-review.cjs');
+const {lock, unblind, readLocal, pairingReceipt} = require('./grade-review.cjs');
 const {preflopBringIn, stackBand, safeQuality, samplingMethod} = require('./study-sampler.cjs');
 
 const positions = ['SB','BB','UTG','UTG+1','UTG+2','LJ','HJ','CO','BTN','BTN/SB'];
@@ -121,6 +121,10 @@ function queue(d) {
     if (!groups.has(p.cohort)) groups.set(p.cohort,[]);
     groups.get(p.cohort).push(p);
   }
+  // Display order is independent of file order. Check the importer order
+  // before displaying a queue and require the original rows at lock time.
+  const decisions=d.decisions.slice().sort((a,b)=>a.id.localeCompare(b.id));
+  check(pairingReceipt({...d,decisions})===d.pairingDigest,'Decision content receipt mismatch. Regenerate study packets.');
   return [...groups.values()].map(rows=>rows.sort((a,b)=>a.id.localeCompare(b.id)))
     .sort((a,b)=>b.length-a.length || a[0].cohort.localeCompare(b[0].cohort));
 }
@@ -204,7 +208,7 @@ function report(d,groups,sealed,o,a,batch) {
   const tally = x=>x.agreement+' agree / '+x.disagreement+' differ / '+x.unknown+' unknown ('+
     (x.sampled-x.unknown)+' hypotheses of '+x.sampled+')';
   const lines=['# Private retrospective study','',tally(result.total),'',result.notice,'',
-    'Repeated decisions can share a hand or tournament. Counts describe this sample only.','',
+    'Each sampled hand contributes one decision. Hands can share a tournament. Counts describe this sample only.','',
     '## Learning queue','','Review unknowns and differences first within each context.'];
   for (const group of groups) {
     lines.push('', '### '+heading(group),'',tally(stats.get(group[0].cohort)),'');

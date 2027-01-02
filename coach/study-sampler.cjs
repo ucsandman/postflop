@@ -3,10 +3,12 @@
 // completed-history input and stdout. Sampling never uses realized results.
 const {createHash}=require('node:crypto');
 
-const {outcomeReceipt}=require('./grade-review.cjs');
+const {outcomeReceipt,pairingReceipt}=require('./grade-review.cjs');
 const samplingMethod='one decision per hand by seeded rank; context/action-balanced; one tournament per stratum; not a representative estimate';
 const flags=new Set(('headers duplicate valid_NLH invalid_header oversized invalid_date invalid_blind invalid_tournament '+
   'incomplete missing_blind position_mismatch unreconciled unknown_action illegal_state pot_mismatch payout_mismatch '+
+  'invalid_amount invalid_cards invalid_recipient ambiguous_total ambiguous_ante blind_mismatch '+
+  'raise_mismatch allin_mismatch open_round missing_runout '+
   'unsupported_PLO unsupported_non_tournament unsupported_other').split(' '));
 function safeQuality(quality){
   const clean={};
@@ -96,10 +98,11 @@ class StudySampler {
     const datasetDigest=digest('accepted-hand-set-v1',this.accepted,this.datasetAccumulator.toString('hex'));
     const outcomes=selected.map(x=>x.outcome);
     const outcomeDigest=outcomeReceipt(outcomes);
-    const pairingDigest=digest('study-pair-v2',outcomeDigest,datasetDigest,this.seed,this.perStratum,this.maxSamples,selected.map(x=>x.id));
-    const meta={schemaVersion:1,mode,datasetDigest,pairingDigest,outcomeDigest,scope:'private completed-hand personal study; no live use',quality:safeQuality(quality),
-      sampling:{method:samplingMethod,eligibleHands:this.eligibleHands,selected:selected.length,perStratum:this.perStratum,maxSamples:this.maxSamples}};
-    return mode==='decisions'?{...meta,decisions:selected.map(x=>x.packet)}:{...meta,outcomes};
+    const decisions=selected.map(x=>x.packet);
+    const sampling={method:samplingMethod,eligibleHands:this.eligibleHands,selected:selected.length,perStratum:this.perStratum,maxSamples:this.maxSamples};
+    const pairingDigest=pairingReceipt({datasetDigest,outcomeDigest,sampling,decisions});
+    const meta={schemaVersion:1,mode,datasetDigest,pairingDigest,outcomeDigest,scope:'private completed-hand personal study; no live use',quality:safeQuality(quality),sampling};
+    return mode==='decisions'?{...meta,decisions}:{...meta,outcomes};
   }
 }
 
