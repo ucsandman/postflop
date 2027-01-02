@@ -65,3 +65,64 @@ or showdown holdings in the agent's decision-time context.
 Report a hypothesis with a denominator and representative hand IDs; measure
 improvement offline with independent, later completed histories, not a promise
 of profitability.
+## Blind review packets for a retrospective coaching session
+
+Close the poker client completely before opening study tools. CoinPoker's
+[third-party tools policy](https://coinpoker.com/third-party-tools/) restricts
+gameplay-related training while the client is open and mass player analysis.
+Review only the player's own completed exports for personal study, not a pooled
+opponent database or a live assistant. Obtain any necessary permission before
+sharing a player's history or providing third-party coaching.
+
+For an independent review, use two **separate** outputs with identical inputs,
+seed and sample settings. The acknowledgement flag is not a technical guarantee
+that the client is closed; the operator must actually close it.
+
+    node coach/coinpoker-review.cjs --study-decisions --confirm-client-closed --study-seed=personal-study --study-limit=3 --study-max=180 completed.txt > decisions.json
+    node coach/coinpoker-review.cjs --study-outcomes --confirm-client-closed --study-seed=personal-study --study-limit=3 --study-max=180 completed.txt > outcomes.json
+
+Supply only the decision file to a local reviewer. It has no source hand IDs,
+actual decision choice, realized result, showdown information, future runouts,
+tournament name or opponent identities. It includes hero's known cards, visible
+board, action history up to (not including) the sampled decision, forced blinds,
+pot, call amount, active seats' positions and action-time stacks. Exact
+remaining effective stack is emitted for two active players; multiway
+opponents are represented by a min/max range rather than a fabricated scalar.
+
+Sample families currently cover:
+
+- first unopened preflop decision, by position and hero starting stack;
+- BB facing one clean opener only: no prior limps, no calls after raise, exactly
+  two active players; grouped by opener position, effective street-start stack
+  and opening size;
+- eligible heads-up flop, turn and river first unbet / first facing-bet spots,
+  grouped by role and street-root effective stack.
+
+The sampler uses a deterministic seed-based hash rank and balances context and
+actual actions internally, without exposing the actual action stratum in the
+blind file. At most the specified number per stratum, one per tournament within
+that stratum, are retained; the overall sample is capped. Sampling is bounded
+and does not rank by outcome. It is a diagnostic study set, not a population
+frequency or unbiased EV estimate. Subsets remain dependent within tournaments.
+
+For each ID, record the reviewer's rationale, uncertainty, model assumptions
+and method before reading outcomes. Do not ask the reviewer to invent missing
+payout data, range information, future cards or solver results. The outcomes
+file then joins by opaque ID and supplies the source hand ID, recorded choice
+and whole-hand result. Both files carry an identical **pairingDigest** over the
+accepted-hand receipt, seed, settings and selected IDs. Reject a mismatched
+pair. The receipt helps detect mismatches; it is not a signature or proof of
+export authenticity.
+
+For supported heads-up postflop packets, the solver block provides board,
+street-root pot, effective stack, hero OOP/IP role and exact observed action/card
+path in chip units. Its status is `requires_explicit_model`: the reviewer must
+supply credible ranges and available counterfactual sizings, then solve and use
+`solver show --json --line-chips ... --combo ... --with-ev`. Do not infer the
+opponent's range from a later reveal. If the exact action is not available in a
+model, reject rather than rounding it to a neighboring size. Preflop, multiway,
+missing ICM information and PKO bounty EV are not automatically solved.
+
+Keep decisions and outcomes private, never as public Git fixtures, and refrain
+from forwarding either to external AI providers without the player's
+authorization. All repository tests use fictional data.
