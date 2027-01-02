@@ -25,6 +25,20 @@ pub struct ShowArgs {
     #[arg(long)]
     line: Option<String>,
 
+    /// Exact action/card path from the root. bet:CHIPS / raise:CHIPS name the
+    /// exact street total, not percent of pot; chance steps name the dealt card.
+    #[arg(long, conflicts_with = "line")]
+    line_chips: Option<String>,
+
+    /// Emit one versioned JSON result rather than the human-readable grid.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Compute conditional action EVs for a selected combo under the saved
+    /// strategy; can be expensive, so off by default. Requires --json --combo.
+    #[arg(long, requires_all = ["json", "combo"])]
+    with_ev: bool,
+
     /// Print this exact combo's action distribution instead of the rank grid,
     /// e.g. "AhKh".
     #[arg(long)]
@@ -35,9 +49,14 @@ pub fn run(args: ShowArgs) -> Result<(), String> {
     let sol = Solution::load(&args.solution)?;
     let game = NlheGame::new(&sol.config)?;
     let tree = game.tree();
+    let node = match args.line_chips.as_deref() {
+        Some(line) => tree.resolve_line(line)?,
+        None => navigate(tree, args.line.as_deref(), args.json)?,
+    };
+    if args.json {
+        return crate::inspect::write_json(&sol, &game, node, args.combo.as_deref(), args.with_ev);
+    }
     let by_node: HashMap<u32, &NodeStrategy> = sol.nodes.iter().map(|n| (n.node, n)).collect();
-
-    let node = navigate(tree, args.line.as_deref())?;
     print_node_header(&game, node);
 
     let NodeKind::Decision { player, actions } = &tree.node(node).kind else {
@@ -87,9 +106,12 @@ pub fn run(args: ShowArgs) -> Result<(), String> {
 
 /// Walks `line` (comma-separated action tokens) from the root, matching each token
 /// against the decision node it lands on. Empty or absent `line` means the root.
-fn navigate(tree: &GameTree, line: Option<&str>) -> Result<u32, String> {
+fn navigate(tree: &GameTree, line: Option<&str>, strict: bool) -> Result<u32, String> {
     let mut node = tree.root();
     let Some(line) = line else { return Ok(node) };
+    if strict && !line.trim().is_empty() && line.split(',').any(|t| t.trim().is_empty()) {
+        return Err("line contains an empty step".to_string());
+    }
     for (step, token) in line
         .split(',')
         .map(str::trim)
@@ -102,7 +124,15 @@ fn navigate(tree: &GameTree, line: Option<&str>) -> Result<u32, String> {
                 tree.node(node).kind
             ));
         };
-        let idx = match_action(tree, node, *player, actions, token).ok_or_else(|| {
+        // Preserve the legacy display behavior, but machine-readable selection
+        // must not silently choose between rounded-percent collisions.
+        if strict {
+            let matches = actions.iter().filter(|a| action_matches(tree, node, *player, actions, a, token)).count();
+            if matches > 1 {
+                return Err(format!("line step {step} ({token:?}) is ambiguous at node {node}; use --line-chips"));
+            }
+        }
+        let idx = actions.iter().position(|a| action_matches(tree, node, *player, actions, a, token)).ok_or_else(|| {
             let have: Vec<String> = actions
                 .iter()
                 .map(|a| describe_action(tree, node, *player, actions, a))
@@ -120,36 +150,33 @@ fn navigate(tree: &GameTree, line: Option<&str>) -> Result<u32, String> {
 /// Matches one `--line` token against the actions available at a node. Literal
 /// tokens (`fold`/`check`/`call`/`allin`) match by label; `bet:PCT`/`raise:PCT`
 /// match the sizing whose percent-of-pot (see [`action_percent`]) rounds to `PCT`.
-fn match_action(
+fn action_matches(
     tree: &GameTree,
     node: u32,
     player: u8,
     actions: &[Action],
+    action: &Action,
     token: &str,
-) -> Option<usize> {
+) -> bool {
     let low = token.to_ascii_lowercase();
     if let Some(pct_str) = low.strip_prefix("bet:") {
-        let want: i64 = pct_str.trim().parse().ok()?;
-        return actions.iter().position(|a| {
-            matches!(a.label, ActionLabel::Bet(_))
-                && action_percent(tree, node, player, actions, a).map(|p| p.round() as i64) == Some(want)
-        });
+        return matches!(action.label, ActionLabel::Bet(_))
+            && pct_str.trim().parse::<i64>().ok().is_some_and(|want|
+                action_percent(tree, node, player, actions, action).map(|p| p.round() as i64) == Some(want));
     }
     if let Some(pct_str) = low.strip_prefix("raise:") {
-        let want: i64 = pct_str.trim().parse().ok()?;
-        return actions.iter().position(|a| {
-            matches!(a.label, ActionLabel::Raise(_))
-                && action_percent(tree, node, player, actions, a).map(|p| p.round() as i64) == Some(want)
-        });
+        return matches!(action.label, ActionLabel::Raise(_))
+            && pct_str.trim().parse::<i64>().ok().is_some_and(|want|
+                action_percent(tree, node, player, actions, action).map(|p| p.round() as i64) == Some(want));
     }
     let want_label = match low.as_str() {
         "fold" => ActionLabel::Fold,
         "check" => ActionLabel::Check,
         "call" => ActionLabel::Call,
         "allin" => ActionLabel::AllIn,
-        _ => return None,
+        _ => return false,
     };
-    actions.iter().position(|a| a.label == want_label)
+    action.label == want_label
 }
 
 /// Percent-of-pot for a bet or raise action, computed the same way
@@ -157,7 +184,7 @@ fn match_action(
 /// docs): a bet's percent is against the pot at this node; a raise's percent is
 /// against the pot as it would be after calling. `None` for fold/check/call/all-in,
 /// which are matched literally rather than by percent.
-fn action_percent(
+pub(crate) fn action_percent(
     tree: &GameTree,
     node: u32,
     player: u8,
@@ -357,4 +384,28 @@ fn print_combo(
         println!("  {code:<5} {:<16} {:.2}%", label_text(action.label), freq * 100.0);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::config::{Sizings, SolveConfig};
+
+    #[test]
+    fn json_rejects_rounded_percentage_collision_without_changing_text_lookup() {
+        let mut cfg = SolveConfig {
+            board: "Ks 7d 2c 8h 3d".into(),
+            oop_range: "KK,A4s".into(),
+            ip_range: "TT,JJ".into(),
+            starting_pot: 100.0,
+            effective_stack: 200.0,
+            raise_cap: 0,
+            ..SolveConfig::default()
+        };
+        cfg.sizings.oop.river.bet = Sizings::new(&[50.1, 50.2], false);
+        let tree = GameTree::build(&cfg, &cfg.board_cards().unwrap()).unwrap();
+        assert!(navigate(&tree, Some("bet:50"), true).unwrap_err().contains("ambiguous"));
+        assert!(navigate(&tree, Some("bet:50"), false).is_ok());
+        assert_ne!(tree.resolve_line("bet:50.1").unwrap(), tree.resolve_line("bet:50.2").unwrap());
+    }
 }
