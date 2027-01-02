@@ -160,8 +160,14 @@ Total pot 390
 const decisions=['--study-decisions','--confirm-client-closed'];
 const outcomes=['--study-outcomes','--confirm-client-closed'];
 test('blind sample and separate outcomes join by opaque ID, with no decision or future-card leakage',t=>{
- const d=run(t,[A,B,C].join('\n\n'),decisions);
- const o=run(t,[A,B,C].join('\n\n'),outcomes);
+ // With the default seed, hand 5 supplies the flop and hand 4 the river.
+ // Keep their runouts distinct so the river packet cannot reveal the flop hand's future.
+ const flopHand=B.replace('#2:', '#5:');
+ const riverHand=B.replace('#2:', '#4:').replaceAll('Qs Js','Qh Jh')
+   .replaceAll('4h','6s').replaceAll('7h','9c');
+ const history=[A,flopHand,riverHand,C].join('\n\n');
+ const d=run(t,history,decisions);
+ const o=run(t,history,outcomes);
  assert.equal(d.mode,'decisions');assert.equal(o.mode,'outcomes');
  assert.equal(d.outcomes,undefined);assert.equal(o.decisions,undefined);
  assert.deepEqual(d.decisions.map(x=>x.id),o.outcomes.map(x=>x.id));
@@ -176,11 +182,14 @@ test('blind sample and separate outcomes join by opaque ID, with no decision or 
  const answer=o.outcomes.find(x=>x.id===btn.id);
  assert.equal(answer.sourceHandId,'1');assert.equal(answer.chosen.action,'raise');
  assert.equal(answer.result.wholeHandNetBB,1.7);
- const flop=d.decisions.find(x=>x.street==='flop');
+ const flop=d.decisions.find(x=>x.street==='flop'&&x.heroCards[0]==='Qs');
+ assert.equal(o.outcomes.find(x=>x.id===flop.id).sourceHandId,'5');
  assert.deepEqual(flop.board,['Jd','5c','2d']);
  assert.ok(!JSON.stringify(flop).includes('"4h"'));assert.ok(!JSON.stringify(flop).includes('"7h"'));
  assert.equal(flop.solver.status,'requires_explicit_model');assert.equal(flop.solver.heroRole,'OOP');
- const river=d.decisions.find(x=>x.street==='river'&&x.toCallChips===200);
+ const river=d.decisions.find(x=>x.street==='river'&&x.toCallChips===200&&x.heroCards[0]==='Qh');
+ assert.equal(o.outcomes.find(x=>x.id===river.id).sourceHandId,'4');
+ assert.deepEqual(river.board,['Jd','5c','2d','6s','9c']);
  assert.equal(river.solver.lineChips,'check,bet:200');
  assert.equal(river.solver.startingPotChips,480);
  assert.equal(river.solver.effectiveStackChips,2790);
