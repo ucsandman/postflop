@@ -435,3 +435,5 @@ For a dependency-free, aggregate JSON review of completed CoinPoker NLH
 hand histories, see [the coach importer](coach/README.md). It validates pot and
 payout arithmetic and keeps raw inputs local. Study findings are descriptive;
 use the solver for supported heads-up postflop models, not preflop or live play.
+For personal study with the client fully closed, the importer also emits
+[separate blind decision and outcome packets](coach/README.md#blind-review-packets-for-a-retrospective-coaching-session).

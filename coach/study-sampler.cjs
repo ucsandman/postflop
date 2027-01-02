@@ -1,0 +1,108 @@
+'use strict';
+// Private one-player retrospective study. No I/O other than caller-provided
+// completed-history input and stdout. Sampling never uses realized results.
+const {createHash}=require('node:crypto');
+
+const stackBand=bb=>bb<=10?'<=10':bb<=20?'10-20':bb<=40?'20-40':'>40';
+const sizeBand=bb=>bb<=2.01?'<=2':bb<=2.51?'2-2.5':bb<=3.01?'2.5-3':'>3';
+const digest=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const chips=x=>Number((x/100).toFixed(2));
+const bbs=(x,bb)=>Number((x/bb).toFixed(4));
+const validCard=x=>/^[2-9TJQKA][cdhs]$/.test(x);
+const validStreet={pre:0,flop:3,turn:4,river:5};
+
+class StudySampler {
+  constructor({seed='study-v1',perStratum=3,maxSamples=180}={}) {
+    if(typeof seed!=='string'||!seed||seed.length>128)throw Error('Study seed must be 1–128 characters');
+    if(!Number.isInteger(perStratum)||perStratum<1||perStratum>20)throw Error('Study limit must be 1–20');
+    if(!Number.isInteger(maxSamples)||maxSamples<1||maxSamples>1000)throw Error('Study maximum must be 1–1000');
+    this.seed=seed;this.perStratum=perStratum;this.maxSamples=maxSamples;
+    this.buckets=new Map();this.eligible=0;this.skipped=0;
+    this.accepted=0;this.datasetAccumulator=Buffer.alloc(32);
+  }
+  observeAccepted(lines){
+    // Order-independent receipt over accepted unique hands; differing exports
+    // cannot silently pair decisions with outcomes. This is not authentication.
+    const hash=createHash('sha256').update(JSON.stringify(lines)).digest();
+    for(let i=0;i<hash.length;i++)this.datasetAccumulator[i]^=hash[i];
+    this.accepted++;
+  }
+  offer({handId,tournamentId,ordinal,cohort,packet,chosen,result}) {
+    if(!packet){this.skipped++;return;}
+    this.eligible++;
+    // Action is used only to diversify the private sampling strata. It is kept
+    // out of the blind packet, and never ranked by result, magnitude or winner.
+    const stratum=JSON.stringify([cohort,chosen.action]);
+    const order=digest(this.seed,'sample-rank-v1',handId,ordinal);
+    const id=digest(this.seed,'sample-id-v1',handId,ordinal);
+    const item={id,order,tournamentId,packet:{id,...packet},outcome:{id,sourceHandId:handId,decisionOrdinal:ordinal,chosen,result}};
+    let rows=this.buckets.get(stratum)||[];
+    const existing=rows.findIndex(row=>row.tournamentId===tournamentId);
+    if(existing>=0){if(rows[existing].order<=order)return;rows.splice(existing,1);}
+    rows.push(item);
+    rows.sort((a,b)=>a.order.localeCompare(b.order));
+    if(rows.length>this.perStratum)rows.pop();
+    this.buckets.set(stratum,rows);
+  }
+  select(){
+    // Round-robin across strata, with seeded order; independent of input order.
+    // Limit output while preserving broad context coverage.
+    const buckets=[...this.buckets.entries()].sort((a,b)=>digest(this.seed,a[0]).localeCompare(digest(this.seed,b[0])));
+    const selected=[];
+    for(let i=0;i<this.perStratum&&selected.length<this.maxSamples;i++){
+      for(const [,rows] of buckets){
+        if(rows[i])selected.push(rows[i]);
+        if(selected.length>=this.maxSamples)break;
+      }
+    }
+    // Final ordering is by an unrelated opaque hash, not by action or outcome.
+    return selected.sort((a,b)=>a.id.localeCompare(b.id));
+  }
+  render(mode,quality){
+    const selected=this.select();
+    const datasetDigest=digest('accepted-hand-set-v1',this.accepted,this.datasetAccumulator.toString('hex'));
+    const pairingDigest=digest('study-pair-v1',datasetDigest,this.seed,this.perStratum,this.maxSamples,selected.map(x=>x.id));
+    const meta={schemaVersion:1,mode,datasetDigest,pairingDigest,scope:'private completed-hand personal study; no live use',quality,
+      sampling:{method:'deterministic hash rank; context/action-balanced; one tournament per stratum; not a representative estimate',eligibleDecisions:this.eligible,skippedMalformed:this.skipped,selected:selected.length,perStratum:this.perStratum,maxSamples:this.maxSamples}};
+    return mode==='decisions'?{...meta,decisions:selected.map(x=>x.packet)}:{...meta,outcomes:selected.map(x=>x.outcome)};
+  }
+}
+
+function makePacket({street,heroHole,visibleBoard,players,seats,active,positionOf,hero,bb,sb,ante,pot,toCall,history,root,cohort}){
+  const cards=heroHole?.split(' ')||[];
+  if(cards.length!==2||visibleBoard.length!==validStreet[street]||![...cards,...visibleBoard].every(validCard)||new Set([...cards,...visibleBoard]).size!==cards.length+visibleBoard.length)return null;
+  const activePlayers=[...active].map(name=>{const p=players.get(name);return {position:positionOf(name),stackBehindChips:chips(p.stack-p.tot),committedThisStreetChips:chips(p.put)};});
+  if(activePlayers.some(p=>!p.position||p.stackBehindChips<0||p.committedThisStreetChips<0))return null;
+  const heroBehind=hero.stack-hero.tot;
+  if(heroBehind<0||!Number.isFinite(bb)||bb<=0||!Number.isSafeInteger(pot)||pot<0||!Number.isSafeInteger(toCall)||toCall<0)return null;
+  const other=[...active].filter(name=>name!=='Hero').map(name=>players.get(name).stack-players.get(name).tot);
+  const eff=other.map(n=>Math.min(n,heroBehind));
+  const solver={status:'unsupported',reason:street==='pre'?'preflop_not_supported':'multiway_or_missing_root'};
+  // Use exact street-root state only. Ranges, ICM state and legal counterfactual
+  // sizes are deliberately NOT inferred from actual results or showdown cards.
+  if(street!=='pre'&&root?.activeCount===2&&active.size===2&&root.heroRole&&root.effective>0&&root.pot>0&&root.board.join(' ')===visibleBoard.join(' ')){
+    const line=history.filter(a=>a.street===street).map(a=>a.token);
+    if(line.every(t=>typeof t==='string'&&t.length>0)){
+      Object.assign(solver,{status:'requires_explicit_model',reason:'headsup_street_root; ranges_and_counterfactual_sizes_required; no inferred ICM_or_bounties',
+        board:root.board.slice(),startingPotChips:chips(root.pot),effectiveStackChips:chips(root.effective),
+        heroRole:root.heroRole,lineChips:line.join(','),payoffUnit:'chips_unless_explicit_valid_tournament_model'});
+    }
+  }
+  // Build a deep copy of decision-time facts only. No showdown cards, winner,
+  // end street, result, actual hero choice or raw opponent names.
+  return {cohort,street,heroPosition:positionOf('Hero'),heroCards:cards,board:visibleBoard.slice(),
+    occupiedSeats:seats.length,blinds:{smallChips:chips(sb),bigChips:chips(bb),anteChips:chips(Number.isFinite(ante)?ante:0)},
+    potBeforeDecisionChips:chips(pot),toCallChips:chips(Math.min(toCall,heroBehind)),heroStackBehindChips:chips(heroBehind),
+    effectiveRemainingBB:eff.length===1?bbs(eff[0],bb):null,
+    effectiveRemainingRangeBB:eff.length?{min:bbs(Math.min(...eff),bb),max:bbs(Math.max(...eff),bb)}:null,
+    seats:activePlayers.sort((a,b)=>a.position.localeCompare(b.position)),actionHistory:history.map(a=>({...a})),solver};
+}
+function streetRoot({seats,active,players,button,pot,board}){
+  const ordered=seats.slice().sort((a,b)=>a.num-b.num),idx=ordered.findIndex(p=>p.num===button);
+  if(idx<0)return null;
+  const order=ordered.slice(idx+1).concat(ordered.slice(0,idx+1)).filter(p=>active.has(p.player));
+  if(order.length!==2||!active.has('Hero'))return {activeCount:order.length};
+  const behind=order.map(p=>players.get(p.player).stack-players.get(p.player).tot);
+  return {activeCount:2,pot,effective:Math.min(...behind),heroRole:order[0].player==='Hero'?'OOP':'IP',board:board.slice()};
+}
+module.exports={StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips,bbs};

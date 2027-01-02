@@ -10,7 +10,7 @@ function run(t,contents,examples=false){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'completed-hands-'));
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const fixture=path.join(dir,'fictional.txt');fs.writeFileSync(fixture,contents);
- const args=[cli,...(examples?['--examples']:[]),fixture];
+ const args=[cli,...(Array.isArray(examples)?examples:examples?['--examples']:[]),fixture];
  const r=spawnSync(process.execPath,args,{encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);assert.equal(fs.readFileSync(fixture,'utf8'),contents);
  return JSON.parse(r.stdout);
@@ -130,4 +130,115 @@ test('rejects extra unknown action instead of silently claiming hands validated'
  const d=run(t,malformed);
  assert.equal(d.quality.valid_NLH,undefined);
  assert.equal(d.quality.unknown_action,1);
+});
+const D=String.raw`CoinPoker Hand #9: NLH (50/100/10) 2026/01/01 12:00:00 EST
+Tournament 'Fictional Limped Pot' '9' 4-max Seat #2 is the button
+Seat 1: fictional-CO (3,000 in chips)
+Seat 2: fictional-BTN (3,000 in chips)
+Seat 3: fictional-SB (3,000 in chips)
+Seat 4: Hero (3,000 in chips)
+fictional-CO: posts ante 10
+fictional-BTN: posts ante 10
+fictional-SB: posts ante 10
+Hero: posts ante 10
+fictional-SB: posts small blind 50
+Hero: posts big blind 100
+*** HOLE CARDS ***
+Dealt to Hero [As 3s]
+fictional-CO: calls 100
+fictional-BTN: raises 100 to 200
+fictional-SB: folds
+Hero: folds
+fictional-CO: folds
+fictional-BTN: RETURN 100
+*** SHOWDOWN ***
+fictional-BTN collected 390 from pot
+*** SUMMARY ***
+Total pot 390
+`;
+const decisions=['--study-decisions','--confirm-client-closed'];
+const outcomes=['--study-outcomes','--confirm-client-closed'];
+test('blind sample and separate outcomes join by opaque ID, with no decision or future-card leakage',t=>{
+ const d=run(t,[A,B,C].join('\n\n'),decisions);
+ const o=run(t,[A,B,C].join('\n\n'),outcomes);
+ assert.equal(d.mode,'decisions');assert.equal(o.mode,'outcomes');
+ assert.equal(d.outcomes,undefined);assert.equal(o.decisions,undefined);
+ assert.deepEqual(d.decisions.map(x=>x.id),o.outcomes.map(x=>x.id));
+ assert.equal(d.pairingDigest,o.pairingDigest);assert.equal(d.datasetDigest,o.datasetDigest);
+ const json=JSON.stringify(d);
+ for(const forbidden of ['sourceHandId','wholeHandNetBB','lastStreet','collectedChips','showdown','chosen','fictional-BTN','fictional-SB','fictional-BB','Ac","Ad','Fictional Private Study']){
+   assert.ok(!json.includes(forbidden),forbidden);
+ }
+ const btn=d.decisions.find(x=>x.cohort.startsWith('unopened|BTN'));
+ assert.deepEqual(btn.heroCards,['As','2s']);assert.deepEqual(btn.actionHistory,[]);
+ assert.equal(btn.solver.reason,'preflop_not_supported');
+ const answer=o.outcomes.find(x=>x.id===btn.id);
+ assert.equal(answer.sourceHandId,'1');assert.equal(answer.chosen.action,'raise');
+ assert.equal(answer.result.wholeHandNetBB,1.7);
+ const flop=d.decisions.find(x=>x.street==='flop');
+ assert.deepEqual(flop.board,['Jd','5c','2d']);
+ assert.ok(!JSON.stringify(flop).includes('"4h"'));assert.ok(!JSON.stringify(flop).includes('"7h"'));
+ assert.equal(flop.solver.status,'requires_explicit_model');assert.equal(flop.solver.heroRole,'OOP');
+ const river=d.decisions.find(x=>x.street==='river'&&x.toCallChips===200);
+ assert.equal(river.solver.lineChips,'check,bet:200');
+ assert.equal(river.solver.startingPotChips,480);
+ assert.equal(river.solver.effectiveStackChips,2790);
+ assert.equal(river.potBeforeDecisionChips,680);
+ assert.equal(river.effectiveRemainingBB,25.9);
+ assert.equal(river.actionHistory.filter(x=>x.street==='river').length,2);
+ assert.equal(o.outcomes.find(x=>x.id===river.id).chosen.action,'call');
+});
+test('clean BB cohort excludes limpers and uses effective stack, not hero nominal stack',t=>{
+ const d=run(t,[B,C,D].join('\n\n'),decisions);
+ assert.equal(d.quality.valid_NLH,3);
+ const clean=d.decisions.filter(x=>x.cohort.startsWith('clean_bb_vs_open'));
+ assert.equal(clean.length,2);
+ assert.ok(clean.some(x=>x.cohort==='clean_bb_vs_open|BTN/SB|<=10|<=2'));
+ assert.ok(clean.some(x=>x.cohort==='clean_bb_vs_open|BTN|20-40|<=2'));
+ assert.ok(!d.decisions.some(x=>x.heroCards.join(' ')==='As 3s'));
+ const short=clean.find(x=>x.cohort.includes('BTN/SB'));
+ assert.equal(short.heroStackBehindChips,890);assert.equal(short.effectiveRemainingBB,8.9);
+});
+test('stable sampled IDs across input order, one tournament per stratum, bounded selection',t=>{
+ const sameTournament=A.replace('#1:','#21:');
+ const different=A.replace('#1:','#22:').replace("'1' 3-max","'22' 3-max");
+ const third=A.replace('#1:','#23:').replace("'1' 3-max","'23' 3-max");
+ const a=[...decisions,'--study-seed=fictional','--study-limit=2','--study-max=2'];
+ const first=run(t,[A,sameTournament,different,third].join('\n\n'),a);
+ const rev=run(t,[third,different,sameTournament,A].join('\n\n'),a);
+ assert.deepEqual(first,rev);
+ assert.equal(first.decisions.length,2);
+ const answers=run(t,[A,sameTournament,different,third].join('\n\n'),[...outcomes,'--study-seed=fictional','--study-limit=2','--study-max=2']);
+ const ids=answers.outcomes.map(x=>x.sourceHandId);
+ assert.ok(!(ids.includes('1')&&ids.includes('21')));
+ assert.deepEqual(first.decisions.map(x=>x.id),answers.outcomes.map(x=>x.id));
+});
+test('rejected hands and unsupported games never enter the study sample',t=>{
+ const d=run(t,[A,A.replace('#1:','#18:').replace('Total pot 280','Total pot 281'),A.replace('#1: NLH','#33: PLO 4')].join('\n\n'),decisions);
+ assert.equal(d.decisions.length,1);
+ assert.equal(d.quality.unreconciled,1);
+ assert.equal(d.quality['unsupported_PLO 4'],1);
+});
+test('study output requires explicit closed-client acknowledgment and incompatible flags fail',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'completed-hands-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const f=path.join(dir,'fictional.txt');fs.writeFileSync(f,A);
+ for(const args of [
+ ['--study-decisions'],
+ ['--study-decisions','--study-outcomes','--confirm-client-closed'],
+ ['--study-decisions','--examples','--confirm-client-closed'],
+ ['--study-decisions','--confirm-client-closed','--study-limit=999'],
+ ]){
+  const r=spawnSync(process.execPath,[cli,...args,f],{encoding:'utf8'});
+  assert.equal(r.status,2,r.stderr);
+  assert.equal(r.stdout,'');
+ }
+});
+
+test('pairing receipt changes if accepted hand content changes while IDs are unchanged',t=>{
+ const before=run(t,A,decisions);
+ const after=run(t,A.replace('12:00:00','12:01:00'),outcomes);
+ assert.equal(before.decisions[0].id,after.outcomes[0].id);
+ assert.notEqual(before.datasetDigest,after.datasetDigest);
+ assert.notEqual(before.pairingDigest,after.pairingDigest);
 });
