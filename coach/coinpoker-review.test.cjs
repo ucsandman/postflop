@@ -10,7 +10,8 @@ function run(t,contents,examples=false){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'completed-hands-'));
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const fixture=path.join(dir,'fictional.txt');fs.writeFileSync(fixture,contents);
- const args=[cli,...(Array.isArray(examples)?examples:examples?['--examples']:[]),fixture];
+ const flags=Array.isArray(examples)?examples:examples?['--v2','--examples','--confirm-client-closed']:['--v2'];
+ const args=[cli,...flags,fixture];
  const r=spawnSync(process.execPath,args,{encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);assert.equal(fs.readFileSync(fixture,'utf8'),contents);
  return JSON.parse(r.stdout);
@@ -91,7 +92,7 @@ Total pot 420
 `;
 test('unopened BTN raise, pot and payout in hundredths; output aggregate-only by default',t=>{
  const d=run(t,A);
- assert.equal(d.schemaVersion,1);assert.equal(d.quality.valid_NLH,1);
+ assert.equal(d.schemaVersion,2);assert.equal(d.quality.valid_NLH,1);
  assert.equal(d.groups['RFI|BTN'].actions.raise,1);
  assert.equal(d.groups.overall.netBB,1.7);assert.equal(d.groups.overall.vpip,1);
  assert.equal(d.groups.overall.pfr,1);assert.equal(d.examples,undefined);
@@ -159,8 +160,14 @@ Total pot 390
 const decisions=['--study-decisions','--confirm-client-closed'];
 const outcomes=['--study-outcomes','--confirm-client-closed'];
 test('blind sample and separate outcomes join by opaque ID, with no decision or future-card leakage',t=>{
- const d=run(t,[A,B,C].join('\n\n'),decisions);
- const o=run(t,[A,B,C].join('\n\n'),outcomes);
+ // With the default seed, hand 5 supplies the flop and hand 4 the river.
+ // Keep their runouts distinct so the river packet cannot reveal the flop hand's future.
+ const flopHand=B.replace('#2:', '#5:');
+ const riverHand=B.replace('#2:', '#4:').replaceAll('Qs Js','Qh Jh')
+   .replaceAll('4h','6s').replaceAll('7h','9c');
+ const history=[A,flopHand,riverHand,C].join('\n\n');
+ const d=run(t,history,decisions);
+ const o=run(t,history,outcomes);
  assert.equal(d.mode,'decisions');assert.equal(o.mode,'outcomes');
  assert.equal(d.outcomes,undefined);assert.equal(o.decisions,undefined);
  assert.deepEqual(d.decisions.map(x=>x.id),o.outcomes.map(x=>x.id));
@@ -175,11 +182,14 @@ test('blind sample and separate outcomes join by opaque ID, with no decision or 
  const answer=o.outcomes.find(x=>x.id===btn.id);
  assert.equal(answer.sourceHandId,'1');assert.equal(answer.chosen.action,'raise');
  assert.equal(answer.result.wholeHandNetBB,1.7);
- const flop=d.decisions.find(x=>x.street==='flop');
+ const flop=d.decisions.find(x=>x.street==='flop'&&x.heroCards[0]==='Qs');
+ assert.equal(o.outcomes.find(x=>x.id===flop.id).sourceHandId,'5');
  assert.deepEqual(flop.board,['Jd','5c','2d']);
  assert.ok(!JSON.stringify(flop).includes('"4h"'));assert.ok(!JSON.stringify(flop).includes('"7h"'));
  assert.equal(flop.solver.status,'requires_explicit_model');assert.equal(flop.solver.heroRole,'OOP');
- const river=d.decisions.find(x=>x.street==='river'&&x.toCallChips===200);
+ const river=d.decisions.find(x=>x.street==='river'&&x.toCallChips===200&&x.heroCards[0]==='Qh');
+ assert.equal(o.outcomes.find(x=>x.id===river.id).sourceHandId,'4');
+ assert.deepEqual(river.board,['Jd','5c','2d','6s','9c']);
  assert.equal(river.solver.lineChips,'check,bet:200');
  assert.equal(river.solver.startingPotChips,480);
  assert.equal(river.solver.effectiveStackChips,2790);
@@ -225,6 +235,7 @@ test('study output requires explicit closed-client acknowledgment and incompatib
  const f=path.join(dir,'fictional.txt');fs.writeFileSync(f,A);
  for(const args of [
  ['--study-decisions'],
+ ['--examples'],
  ['--study-decisions','--study-outcomes','--confirm-client-closed'],
  ['--study-decisions','--examples','--confirm-client-closed'],
  ['--study-decisions','--confirm-client-closed','--study-limit=999'],
@@ -241,4 +252,135 @@ test('pairing receipt changes if accepted hand content changes while IDs are unc
  assert.equal(before.decisions[0].id,after.outcomes[0].id);
  assert.notEqual(before.datasetDigest,after.datasetDigest);
  assert.notEqual(before.pairingDigest,after.pairingDigest);
+});
+
+test('receipt covers original bytes, duplicate overlap, unknown formats and missing inputs privately',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'receipt-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const bad=A.replace('#1:', '#77:').replace('Hero: raises','Hero: checks\nHero: raises')
+   .replace('Total pot 280','Total pot 281').replace('collected 280','collected 270');
+ const bytes='\uFEFF'+A.replaceAll('\n','\r\n');
+ const paths=[bytes,A+bad+B.replace('NLH','private-name')+'CoinPoker Hand #oops\n','garbage',''].map((s,i)=>{
+   const file=path.join(dir,'private-name'+i);
+   fs.writeFileSync(file,s);return file;
+ });
+ paths.push(path.join(dir,'private-name-missing'));
+ const r=spawnSync(process.execPath,[cli,'--v2',...paths],{encoding:'utf8'});
+ assert.equal(r.status,1);
+ assert.doesNotMatch(r.stdout+r.stderr,/private-name|fictional|As 2s|#77/);
+ const {coverage:c}=JSON.parse(r.stdout);
+ assert.deepEqual(c.files.map(x=>x.status),['read','read','unrecognized','empty','missing']);
+ assert.equal(c.files[0].bytes,Buffer.byteLength(bytes));
+ assert.equal(c.files[0].sha256,require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
+ assert.deepEqual([c.headers,c.unique,c.duplicates,c.unidentified,c.accepted,c.quarantined,c.unsupported],[5,3,1,1,1,2,1]);
+ assert.equal(c.files[1].duplicates,1);
+ assert.equal(c.reasonCombinations['illegal_state+payout_mismatch+pot_mismatch'],1);
+});
+test('oversize, date and incomplete quarantines recover at next header',t=>{
+ const d=run(t,A.replace('Hero: raises','x'.repeat(300000)+'\nHero: raises')+
+   B.replace('01/01','02/30')+C.split('*** SUMMARY')[0]+D);
+ assert.deepEqual(d.coverage.reasons,{oversized:1,invalid_date:1,incomplete:1});
+ assert.equal(d.coverage.accepted,1);
+});
+test('clean first response, HU effective after antes and multiway with callers',t=>{
+ const short=B.replace('fictional-BTN (3,000','fictional-BTN (1,010');
+ const multi=B.replace('#2:', '#33:').replace('fictional-SB: folds','fictional-SB: calls 150')
+   .replaceAll('Hero: checks','fictional-SB: checks\nHero: checks')
+   .replace('Hero: calls 200','fictional-SB: calls 200\nHero: calls 200').replaceAll('880','1230');
+ const {groups:g}=run(t,short+multi+D+C);
+ assert.equal(g['clean_open_faced|BB|20-40bb|<=10bb|2|<=0.1bb|BTN|<=2'].actions.call,1);
+ assert.equal(g['open_faced|BB|20-40bb|unknown|3|<=0.1bb|BTN|<=2'].n,2);
+ assert.equal(Object.keys(g).filter(k=>k.startsWith('clean_open_faced|')).length,2);
+ assert.equal(g['three_bet_response|BB'].actions.raise,1);
+ assert.equal(g['saw_flop|MW'].n,1);
+ assert.equal(g['saw_flop|HU'].n,1);
+ assert.equal(g['street_response|river|MW|MW|<=35%'].actions.call,1);
+ assert.equal(g['street_response|river|HU|HU|35-75%'].actionNet.call,-4.1);
+ assert.equal(g['river_closed_call|35-75%'].netBB,-2);
+});
+test('opener faces three-bet and folds, own bet fraction uses pot before bet',t=>{
+ const raised=A.replace('fictional-BB: folds\nHero: RETURN 100','fictional-BB: raises 300 to 500\nHero: folds\nfictional-BB: RETURN 300')
+   .replace('Hero collected','fictional-BB collected').replaceAll('280','480');
+ const bet=B.replace('Hero: checks\nfictional-BTN: bets 200\nHero: calls 200','Hero: bets 200\nfictional-BTN: calls 200');
+ const {groups:g}=run(t,raised+bet);
+ assert.equal(g['opener_faced_three_bet|BTN|20-40bb|20-40bb|2|<=0.1bb'].actions.fold,1);
+ assert.equal(g['hero_bet_size|river|HU|35-75%'].n,1);
+});
+test('tournament deletion recomputes hand-weighted rates and dates across months',t=>{
+ const d=run(t,A+A.replace('#1:', '#91:')+B.replace('01/01','03/02'));
+ assert.equal(d.coverage.firstDate,'2026/01/01');
+ assert.equal(d.coverage.lastDate,'2026/03/02');
+ assert.deepEqual(d.coverage.acceptedMonths,{'2026/01':2,'2026/03':1});
+ const {rollups,hypotheses}=d.clusters;
+ assert.deepEqual(rollups.overall.omitOneTournamentBB100,[-410,170]);
+ assert.equal(rollups.overall.observedBB100,-23.3333);
+ assert.equal(rollups['month|2026/01'].omitOneTournamentBB100,null);
+ assert.equal(hypotheses[0].group,'position_start|BB|20-40bb');
+ assert.equal(hypotheses[0].evidence.hands,1);
+ const v1=run(t,A,['--v1']);
+ assert.equal(v1.schemaVersion,1);assert.equal(v1.coverage,undefined);
+ assert.equal(v1.groups['position_start|BTN|20-40bb'],undefined);
+});
+
+const corruptions=[
+ ['blind mismatch',A.replace('50/100/10','25/50/10')],
+ ['card collision',B.replaceAll('Jd','Qs')],
+ ['folded recipient',A.replace('Hero collected','fictional-SB collected')],
+ ['incomplete ALLIN',C.replace('1,000 in chips','1,100 in chips')],
+ ['junk suffix',B.replace('calls 100','calls 100oops')],
+ ['raise arithmetic',A.replace('raises 100','raises 150')],
+ ['missing response',B.replace('Hero: calls 100\n','').replaceAll('880','780')],
+];
+for(const [reason,hand] of corruptions)test('quarantine '+reason,t=>{
+ const result=run(t,hand);
+ assert.equal(result.coverage.quarantined,1);
+ assert.equal(result.groups.overall,undefined);
+});
+
+test('fractional stakes, ante-adjusted short blind and separate main/side awards reconcile',t=>{
+ const fractional=A.replace('50/100/10','0.25/0.50/0.05')
+   .replaceAll('ante 10','ante 0.05').replace('blind 50','blind 0.25').replace('blind 100','blind 0.50')
+   .replace('raises 100 to 200','raises 0.50 to 1.00').replace('RETURN 100','RETURN 0.50')
+   .replaceAll('280','1.40');
+ const side=B.replace('fictional-SB (3,000','fictional-SB (160').replace('fictional-SB: folds','fictional-SB: ALLIN 100')
+   .replace('fictional-BTN collected 880 from pot','fictional-SB collected 480 from main pot\nfictional-BTN collected 500 from side pot #1')
+   .replace('Total pot 880','Total pot 980');
+ const short=B.replace('#2:', '#31:').replace('Hero (3,000','Hero (80').replace('blind 100','blind 70')
+   .replace('Hero: calls 100','fictional-BTN: RETURN 130')
+   .replaceAll(/^(?:Hero|fictional-BTN): (?:checks|bets 200|calls 200)\n/gm,'').replaceAll('880','220');
+ const d=run(t,fractional+side+short);
+ assert.equal(d.coverage.accepted,3,JSON.stringify(d.quality));
+ assert.equal(d.groups.overall.netBB,-3.2);
+});
+test('aggregate and packet digests cover only unique accepted content across modes and order',t=>{
+ const unsupported=C.replace('NLH','private-label-As-789');
+ const v1=run(t,A+B,[]),v2=run(t,B+A+A+unsupported),blind=run(t,A+B,decisions);
+ assert.equal(v1.schemaVersion,1);
+ assert.match(v2.datasetDigest,/^[a-f0-9]{64}$/);
+ assert.equal(v1.datasetDigest,blind.datasetDigest);
+ assert.equal(v2.datasetDigest,blind.datasetDigest);
+ assert.notEqual(v2.datasetDigest,run(t,A+B.replace('12:00:00','13:00:00')).datasetDigest);
+ assert.equal(v2.quality.unsupported_other,1);
+ assert.doesNotMatch(JSON.stringify(v2),/private-label|fictional-|As 2s|Qs Js|sourceHandId|Fictional Private/);
+});
+test('quarantined hands never enter blind packets or the dataset receipt',t=>{
+ const bad=corruptions.map(([,hand],i)=>hand.replace(/Hand #\d+:/,'Hand #'+(100+i)+':')).join('');
+ const packet=run(t,bad+A,decisions);
+ assert.equal(packet.quality.valid_NLH,1);
+ assert.equal(packet.datasetDigest,run(t,A).datasetDigest);
+ assert.equal(packet.decisions.length,1);
+});
+test('ambiguous formats stay out of the accepted dataset',t=>{
+ const mutations=[
+   A.replace('posts ante 10','posts ante 11'),
+   B.replace('calls 100','calls 100 extra'),
+   B.replace('880 from pot','880junk from pot'),
+   B.replace('[Jd 5c 2d] [4h]','[Jd 5c 2d] [Jd]'),
+   B.replace('Hero: calls 200\n','').replaceAll('880','680'),
+   B.replace('*** RIVER ***','*** SECOND RIVER ***'),
+ ];
+ const d=run(t,mutations.map((hand,i)=>hand.replace(/Hand #\d+:/,'Hand #'+(200+i)+':')).join(''));
+ assert.equal(d.coverage.quarantined,mutations.length);
+ assert.equal(d.coverage.reasons.ambiguous_ante,1);
+ assert.ok(d.coverage.reasons.open_round>=1);
 });

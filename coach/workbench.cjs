@@ -1,16 +1,16 @@
 'use strict';
 // Blind commands take one packet only. The report replays the original lock
 // before opening either results file or inspecting any saved solution.
-const fs = require('node:fs');
 const {isDeepStrictEqual: same} = require('node:util');
-const {lock, unblind} = require('./grade-review.cjs');
-const {stackBand} = require('./study-sampler.cjs');
+const {lock, unblind, readLocal} = require('./grade-review.cjs');
+const {preflopBringIn, stackBand, safeQuality, samplingMethod} = require('./study-sampler.cjs');
 
 const positions = ['SB','BB','UTG','UTG+1','UTG+2','LJ','HJ','CO','BTN','BTN/SB'];
 const streets = ['pre','flop','turn','river'];
 const bands = ['<=10','10-20','20-40','>40'];
 const count = x => Number.isSafeInteger(x) && x >= 0;
-const money = x => Number.isFinite(x) && x >= 0 && Math.round(x*100)/100 === x;
+const cents = x => Math.round(x*100);
+const money = x => Number.isFinite(x) && count(cents(x)) && cents(x)/100 === x;
 const digest = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 class StudyError extends Error {}
 function check(ok, message='Invalid study packet') {
@@ -19,12 +19,7 @@ function check(ok, message='Invalid study packet') {
 function fields(obj, names) {
   check(obj && same(Object.keys(obj).sort(), names.split(' ').sort()), 'Unexpected or missing fields');
 }
-function local(file) {
-  check(typeof file === 'string' && !/^[\\/]{2}|^[a-z]+:\/\//i.test(file)
-    && fs.statSync(file).isFile(), 'Expected a regular local file');
-  return file;
-}
-const read = file => JSON.parse(fs.readFileSync(local(file),'utf8'));
+const read = file => JSON.parse(readLocal(file));
 
 function validateSpot(p) {
   fields(p,'id cohort street heroPosition heroCards board occupiedSeats blinds potBeforeDecisionChips toCallChips heroStackBehindChips effectiveRemainingBB effectiveRemainingRangeBB seats actionHistory solver');
@@ -47,12 +42,13 @@ function validateSpot(p) {
   check(hero && hero.stackBehindChips === p.heroStackBehindChips && hero.stackBehindChips > 0
     && new Set(p.seats.map(s=>s.position)).size === p.seats.length);
   const others = p.seats.filter(s=>s!==hero);
-  const eff = others.map(s=>Math.min(s.stackBehindChips,hero.stackBehindChips)/bb);
+  const eff = others.map(s=>Math.min(cents(s.stackBehindChips),cents(hero.stackBehindChips))/cents(bb));
   const rounded = x=>Number(x.toFixed(4));
   check(same(p.effectiveRemainingRangeBB,{min:rounded(Math.min(...eff)),max:rounded(Math.max(...eff))})
     && p.effectiveRemainingBB === (eff.length===1 ? rounded(eff[0]) : null));
-  const high = Math.max(...p.seats.map(s=>s.committedThisStreetChips));
-  check(Math.round(Math.min(hero.stackBehindChips,high-hero.committedThisStreetChips)*100)===Math.round(p.toCallChips*100));
+  const active=p.seats.map(s=>({put:cents(s.committedThisStreetChips),behind:cents(s.stackBehindChips)}));
+  const high=p.street==='pre'?preflopBringIn(cents(bb),active):Math.max(...active.map(s=>s.put));
+  check(Math.min(cents(hero.stackBehindChips),high-cents(hero.committedThisStreetChips))===cents(p.toCallChips));
   let last = 0;
   check(Array.isArray(p.actionHistory));
   for (const a of p.actionHistory) {
@@ -87,7 +83,7 @@ function validateSpot(p) {
     && money(s.startingPotChips) && s.startingPotChips>0 && money(s.effectiveStackChips) && s.effectiveStackChips>0);
   const oop = p.seats.slice().sort((a,b)=>positions.indexOf(a.position)-positions.indexOf(b.position));
   const role = hero===oop[0]?'OOP':'IP';
-  check(s.heroRole===role && p.cohort===['headsup',p.street,role,p.toCallChips?'facing_bet':'unbet',stackBand(s.effectiveStackChips/bb)].join('|'));
+  check(s.heroRole===role && p.cohort===['headsup',p.street,role,p.toCallChips?'facing_bet':'unbet',stackBand(cents(s.effectiveStackChips)/cents(bb))].join('|'));
   // Replay the still-open street in cents. A closed betting round cannot
   // precede another decision on this street.
   const put = [0,0];
@@ -106,15 +102,15 @@ function validateSpot(p) {
 }
 
 function queue(d) {
-  fields(d,'schemaVersion mode datasetDigest pairingDigest scope quality sampling decisions');
-  check(d.schemaVersion===1 && d.mode==='decisions' && digest(d.datasetDigest) && digest(d.pairingDigest)
+  fields(d,'schemaVersion mode datasetDigest pairingDigest outcomeDigest scope quality sampling decisions');
+  check(d.schemaVersion===1 && d.mode==='decisions' && digest(d.datasetDigest) && digest(d.pairingDigest) && digest(d.outcomeDigest) && same(d.quality,safeQuality(d.quality))
     && Array.isArray(d.decisions) && d.decisions.length && d.decisions.length<=1000
-    && d.sampling.selected===d.decisions.length && d.sampling.eligibleDecisions>=d.decisions.length);
-  fields(d.sampling,'method eligibleDecisions skippedMalformed selected perStratum maxSamples');
-  const {method,eligibleDecisions,skippedMalformed,selected,perStratum,maxSamples}=d.sampling;
+    && d.sampling.selected===d.decisions.length && d.sampling.eligibleHands>=d.decisions.length);
+  fields(d.sampling,'method eligibleHands selected perStratum maxSamples');
+  const {method,eligibleHands,selected,perStratum,maxSamples}=d.sampling;
   check(d.scope==='private completed-hand personal study; no live use'
-    && method==='deterministic hash rank; context/action-balanced; one tournament per stratum; not a representative estimate'
-    && [eligibleDecisions,skippedMalformed,selected,perStratum,maxSamples].every(count)
+    && method===samplingMethod && eligibleHands<=d.quality.valid_NLH
+    && [eligibleHands,selected,perStratum,maxSamples].every(count)
     && perStratum>=1 && perStratum<=20 && selected<=maxSamples && maxSamples<=1000
     && count(d.quality.valid_NLH) && d.quality.valid_NLH>0 && Object.values(d.quality).every(count));
   const groups = new Map(), ids = new Set();
@@ -149,11 +145,28 @@ function blind(groups) {
 }
 
 function summary(a,d) {
-  check(a.schemaVersion===1 && a.source==='CoinPoker completed hand histories'
-    && !Object.hasOwn(a,'examples') && same(a.quality,d.quality),'Aggregate quality mismatch or examples included');
+  check([1,2].includes(a.schemaVersion) && a.source==='CoinPoker completed hand histories'
+    && !Object.hasOwn(a,'examples') && same(safeQuality(a.quality),d.quality),'Aggregate quality mismatch or examples included');
   const n = a.quality.valid_NLH;
-  check(count(n) && n>0 && a.groups.overall.n===n);
-  const lines = ['## Completed hands','','Coverage only. Verify the same export was used.','',
+  check(count(n) && n>0 && a.groups.overall.n===n && count(a.distinctTournamentIds)
+    && a.distinctTournamentIds>0 && a.distinctTournamentIds<=n);
+  const receipts=[a,a.coverage].filter(x=>x && Object.hasOwn(x,'datasetDigest'));
+  const bound=receipts.length>0;
+  for (const rec of receipts) check(rec.datasetDigest===d.datasetDigest,'Aggregate dataset receipt mismatch');
+  if (a.schemaVersion===2) {
+    check(Object.hasOwn(a,'datasetDigest'),'Schema 2 requires an aggregate dataset receipt');
+    const c=a.coverage;
+    check(c && c.accepted===n && c.headers===a.quality.headers && Array.isArray(c.files)
+      && c.files.length && c.files.every(f=>f.status==='read' && digest(f.sha256) && count(f.accepted))
+      && c.files.reduce((sum,f)=>sum+f.accepted,0)===n && same(c.acceptedMonths,a.months)
+      && a.clusters?.rollups?.overall?.hands===n && a.clusters.rollups.overall.tournaments===a.distinctTournamentIds
+      && ['stage','ICM','PKO'].every(k=>a.tournamentContext?.[k]==='unknown')
+      && typeof a.measures?.netBB==='string','Incomplete schema 2 coverage');
+  } else {
+    check(!['coverage','clusters','tournamentContext','measures'].some(k=>Object.hasOwn(a,k)),'Mixed aggregate schemas');
+  }
+  const lines = ['## Completed hands','','Aggregate schema '+a.schemaVersion+' · '+
+    (bound?'Accepted dataset receipt matched.':'No dataset receipt. Counts alone cannot verify the export.'),'',
     'Group | Hands | VPIP | PFR | Saw flop','--- | ---: | ---: | ---: | ---:'];
   for (const dimension of ['position','stack','month']) {
     let total=0;
@@ -199,7 +212,7 @@ function report(d,groups,sealed,o,a,batch) {
       const r = rows.get(p.id), choice = outcomes.get(p.id);
       const prior = p.seats.find(x=>x.position===p.heroPosition).committedThisStreetChips;
       check(money(choice.chipsAdded) && money(choice.streetTotalChips)
-        && Math.round((prior+choice.chipsAdded)*100)===Math.round(choice.streetTotalChips*100)
+        && cents(prior)+cents(choice.chipsAdded)===cents(choice.streetTotalChips)
         && choice.chipsAdded<=p.heroStackBehindChips
         && (!choice.allin || choice.chipsAdded===p.heroStackBehindChips)
         && ({fold:choice.chipsAdded===0,check:!p.toCallChips && !choice.chipsAdded,
@@ -228,15 +241,16 @@ function inspect(model,p,chosen) {
     && [s.startingPotChips,s.effectiveStackChips,p.potBeforeDecisionChips,chosen.chipsAdded].every(count)
     && [model.oopRange,model.ipRange].every(x=>typeof x==='string' && x.trim().length>0),
     'Only explicit heads-up integer chip models supported');
-  const file=local(model.solution);
-  check(digest(model.sha256) && createHash('sha256').update(fs.readFileSync(file)).digest('hex')===model.sha256,'Solution digest mismatch');
+  const file=model.solution;
+  const solutionHash=()=>createHash('sha256').update(readLocal(file,128*1024*1024)).digest('hex');
+  check(digest(model.sha256) && solutionHash()===model.sha256,'Solution digest mismatch');
   const exe=path.join(__dirname,'..','target','release',process.platform==='win32'?'solver.exe':'solver');
   const line=p.actionHistory.filter(a=>a.street===p.street);
   check(line.every(a=>count(a.chipsAdded) && !a.allin),'Unsupported prior all-in or fractional line');
   // Check each prior action's street total exactly. The native resolver
   // rejects collisions but uses a small floating tolerance for sizing.
   function show(args) {
-    return JSON.parse(execFileSync(exe,args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
+    return JSON.parse(execFileSync(exe,args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000,killSignal:'SIGKILL',maxBuffer:4*1024*1024}));
   }
   const base=['show','--solution',path.resolve(file),'--json'];
   const prefix=[];
@@ -250,7 +264,7 @@ function inspect(model,p,chosen) {
   if (s.lineChips) args.push('--line-chips',s.lineChips);
   const data=show(args);
   const {assumptions:c,convergence:v,node:n}=data;
-  check(createHash('sha256').update(fs.readFileSync(file)).digest('hex')===model.sha256,'Solution changed');
+  check(solutionHash()===model.sha256,'Solution changed');
   check(data.schema_version===1 && data.status==='ok' && data.mode==='offline_saved_heads_up_postflop_nlhe'
     && data.metadata_source==='saved_solution_not_remeasured' && data.payoff_unit==='chips'
     && data.solution_format_version===model.formatVersion && [1,2,3].includes(model.formatVersion)
@@ -259,6 +273,12 @@ function inspect(model,p,chosen) {
     && v.metric==='exploitability' && v.target_met===true && Number.isFinite(v.value) && v.value>=0
     && Number.isFinite(v.percent_of_starting_pot) && v.percent_of_starting_pot>=0 && v.percent_of_starting_pot<=v.target_percent
     && Number.isFinite(v.target_percent) && v.target_percent===c.target_exploitability,'Missing or unconverged evidence');
+  // Both saved measurements are f32. Allow rounding only, and independently
+  // check that the absolute chip measurement meets the reported target.
+  const measuredPercent=100*v.value/s.startingPotChips;
+  const tolerance=5e-7*Math.max(measuredPercent,v.percent_of_starting_pot);
+  check(Number.isFinite(measuredPercent) && Math.abs(measuredPercent-v.percent_of_starting_pot)<=tolerance
+    && measuredPercent<=v.target_percent+tolerance,'Inconsistent convergence measurements');
   check(!c.tournament && !c.locks?.length && c.rake.percent===0 && c.turn_chance_sampling===false
     && c.oop_range===model.oopRange && c.ip_range===model.ipRange && c.board.replace(/\s/g,'')===p.board.join('')
     && c.starting_pot===s.startingPotChips && c.effective_stack===s.effectiveStackChips,'Model mismatch');
