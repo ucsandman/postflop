@@ -17,16 +17,18 @@ for(const flag of options){
   if(flag.startsWith('--study-limit='))config.perStratum=Number(flag.slice('--study-limit='.length));
   if(flag.startsWith('--study-max='))config.maxSamples=Number(flag.slice('--study-max='.length));
 }
-const files=options.filter(x=>!['--v1','--examples','--study-decisions','--study-outcomes','--confirm-client-closed'].includes(x)&&!/^--study-(seed|limit|max)=/.test(x));
+const files=options.filter(x=>!['--v1','--v2','--examples','--study-decisions','--study-outcomes','--confirm-client-closed'].includes(x)&&!/^--study-(seed|limit|max)=/.test(x));
 function usage(message){
   if(message)console.error(message);
-  console.error('Usage: node coach/coinpoker-review.cjs [--v1] [--examples | --study-decisions | --study-outcomes] [--confirm-client-closed] [--study-seed=SEED --study-limit=N --study-max=N] <completed-history.txt> [more.txt ...]');
+  console.error('Usage: node coach/coinpoker-review.cjs [--v1 | --v2] [--examples | --study-decisions | --study-outcomes] [--confirm-client-closed] [--study-seed=SEED --study-limit=N --study-max=N] <completed-history.txt> [more.txt ...]');
   process.exit(2);
 }
-if(!files.length||files.some(x=>x.startsWith('--'))||(decisionMode&&outcomeMode)||(includeExamples&&studyMode)||(!studyMode&&Object.keys(config).length))usage('Invalid or incompatible options.');
+if((options.includes('--v1')&&options.includes('--v2'))||!files.length||files.some(x=>x.startsWith('--'))||(decisionMode&&outcomeMode)||(includeExamples&&studyMode)||(!studyMode&&Object.keys(config).length))usage('Invalid or incompatible options.');
 if((studyMode||includeExamples)&&!options.includes('--confirm-client-closed'))usage('Study packets require the CoinPoker client fully closed; confirm only when true.');
 let sampler=null;
 try{if(studyMode)sampler=new StudySampler(config);}catch(e){usage(e.message);}
+// Reuse the packet receipt algorithm without collecting aggregate-mode samples.
+const dataset=sampler??new StudySampler();
 const seen=new Set(), tour=new Map(), months={}, groups={}, quality={}, examples={};
 const bump=(o,k,v=1)=>o[k]=(o[k]||0)+v, money=s=>/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s)?Math.round(Number(s.replace(/,/g,''))*100):NaN;
 const rec=(key,act,net,more={})=>{let x=groups[key]??={n:0,netBB:0,actions:{},squares:0};x.n++;x.netBB+=net;x.squares+=net*net;bump(x.actions,act);bump(x.actionNet??={},act,net);for(const [k,v] of Object.entries(more))bump(x,k,v)};
@@ -54,7 +56,7 @@ function finish(lines,large,flag){
  if(!(bb>0)||![sb,bb,ante].every(x=>Number.isSafeInteger(x)&&x>=0)||!/^([\d,.]+\/){1,2}[\d,.]+$/.test(h[3])){flag('invalid_blind');return;}
  let tournament=lines[1]?.match(/^Tournament .* '(\d{1,64})' (\d+)-max Seat #(\d+) is the button/);if(!tournament){flag(lines[1]?.startsWith('Table ')?'unsupported_non_tournament':'invalid_tournament');return;}
  let seats=[],players=new Map(),active=new Set(),street='pre',summary=false,heroHole=null,heroSeat=null,totalPot=null,pot=0,unknown=0,violations=0,streetMax=0,raises=0,limps=0,openers=[],afterOpenCalls=0,preAgg=null,streetAgg=null,flopAgg=null,heroFirst={},heroVPIP=false,heroPFR=false,heroRFI=false,heroWas3Bet=false,heroPreActions=0,heroFolded=false,reachedFlop=false,reachedRiver=false,heroCollected=0,allCollected=0,heroShow=false,heroAllin=false,riverObs=null,spot=[],events=0,heroPost=0,heroFacedThisStreet=false,blinds={},lastAction=null,hasSummary=false,heroFlopSaw=false,heroTurnSaw=false,heroRiverSaw=false;
- const board=[]; const candidateNotes=[]; let openSize=0;
+ const candidateNotes=[]; let openSize=0;
  const studyHistory=[],pendingStudy=[];let visibleBoard=[],root=null;
  const positionOf=name=>pos(seats,+tournament[3],name);
  function captureStudy(cohort,p,action,allin,delta,toCall){
@@ -64,53 +66,118 @@ function finish(lines,large,flag){
      chosen:{action,allin,chipsAdded:chips(delta),streetTotalChips:chips(p.put+delta)}});
  }
  const note=(k,act,more={})=>spot.push([k,act,more]);
+ const acted=new Set(), faults=new Set(), exposed=new Map();
+ let showdown=false;
+ function closeRound(){
+   if(active.size<2)return;
+   const live=seats.filter(p=>active.has(p.player)&&p.tot<p.stack);
+   if(live.some(p=>p.put<streetMax||(live.length>1&&!acted.has(p.player))))faults.add('open_round');
+ }
+ function checkCards(){
+   const cards=[...visibleBoard,...exposed.values()].flat();
+   if(cards.some(x=>!/^[2-9TJQKA][cdhs]$/.test(x))||new Set(cards).size!==cards.length)faults.add('invalid_cards');
+ }
  let flopType=null,betBand='unknown',antePaid=0;
  const fraction=x=>x<=.35?'<=35%':x<=.75?'35-75%':x<=1.25?'75-125%':'>125%';
  for(let line of lines.slice(2)){
   if(line==='*** SUMMARY ***'){summary=true;hasSummary=true;continue;}
-  if(summary){let m=line.match(/^Total pot ([\d,.]+)/);if(m)totalPot=money(m[1]);continue;}
+  if(summary){
+   const total=line.match(/^Total pot ([\d,.]+)(?:\s*\|.*)?$/);
+   if(total){
+     if(totalPot!==null)faults.add('ambiguous_total');
+     totalPot=money(total[1]);
+   }
+   if(line.startsWith('Board ')&&line.match(/^Board \[([^\]]*)\]$/)?.[1].trim().replace(/\s+/g,' ')!==visibleBoard.join(' '))faults.add('invalid_cards');
+   continue;
+  }
   let m=line.match(/^Seat (\d+): (.+) \(([\d,.]+) in chips\)$/);
   if(m){let s={num:+m[1],player:m[2],stack:money(m[3]),put:0,tot:0,payout:0};if(players.has(s.player)||seats.some(other=>other.num===s.num)||seats.length>=9||!Number.isSafeInteger(s.stack)||s.stack<=0){violations++;continue;}
    seats.push(s);players.set(s.player,s);active.add(s.player);if(s.player==='Hero')heroSeat=s;continue;}
-  m=line.match(/^Dealt to Hero \[([^\]]+)\]/);if(m){heroHole=m[1];continue;}
+  m=line.match(/^Dealt to Hero \[([^\]]+)\]/);if(m){if(heroHole)faults.add('invalid_cards');heroHole=m[1];exposed.set('Hero',heroHole.split(' '));checkCards();continue;}
   if(line.startsWith('Dealt to '))continue;
   m=line.match(/^\*\*\* (FLOP|TURN|RIVER) \*\*\*/);
-  if(m){if(({pre:'FLOP',flop:'TURN',turn:'RIVER'})[street]!==m[1])violations++;
+  if(m){closeRound();acted.clear();if(showdown||active.size<2)violations++;if(({pre:'FLOP',flop:'TURN',turn:'RIVER'})[street]!==m[1])violations++;
    if(street==='pre'){preAgg=streetAgg;reachedFlop=true;heroFlopSaw=active.has('Hero');if(heroFlopSaw)flopType=active.size===2?'HU':'MW';}
    if(street==='flop')flopAgg=streetAgg;
    street=m[1].toLowerCase();if(street==='turn')heroTurnSaw=active.has('Hero');if(street==='river'){reachedRiver=true;heroRiverSaw=active.has('Hero');}
    for(let p of players.values())p.put=0;streetMax=0;streetAgg=null;heroPost=0;heroFacedThisStreet=false;
-   board.push(line);
+   const next=[...line.matchAll(/\[([^\]]+)\]/g)].flatMap(x=>x[1].trim().split(/\s+/));
+   if(!/^\*\*\* (?:FLOP|TURN|RIVER) \*\*\*(?:\s+\[[^\]]+\]){1,2}\s*$/.test(line)||
+      next.length!==({flop:3,turn:4,river:5})[street]||visibleBoard.some((c,i)=>c!==next[i]))faults.add('invalid_cards');
+   visibleBoard=next;
+   checkCards();
    if(sampler){
-     visibleBoard=[...line.matchAll(/\[([^\]]+)\]/g)].flatMap(x=>x[1].trim().split(/\s+/));
      root=streetRoot({seats,active,players,button:+tournament[3],pot,board:visibleBoard});
    }
    continue;
   }
-  if(line.startsWith('*** HOLE CARDS')||line.startsWith('*** SHOWDOWN'))continue;
-  m=line.match(/^(.+) collected ([\d,.]+) from pot/);if(m){let who=players.get(m[1]);let amount=money(m[2]);if(!who)violations++;else who.payout+=amount;allCollected+=amount;if(m[1]==='Hero')heroCollected+=amount;continue;}
+  if(line.startsWith('*** HOLE CARDS')){
+    // A short posted big blind does not lower the bring-in for two live stacks.
+    if(seats.filter(p=>p.tot<p.stack).length>=2)streetMax=Math.max(streetMax,bb);
+    continue;
+  }
+  if(line.startsWith('*** SHOWDOWN')){closeRound();showdown=true;continue;}
+  m=line.match(/^(.+) collected ([\d,.]+) from (?:pot|main pot|side pot|side-pot)(?:[ -]#?\d+)?$/);if(m){
+   closeRound();showdown=true;
+   let who=players.get(m[1]);let amount=money(m[2]);
+   if(!who||!active.has(m[1])||!(amount>0))faults.add('invalid_recipient');
+   else who.payout+=amount;
+   allCollected+=amount;
+   if(m[1]==='Hero')heroCollected+=amount;
+   continue;
+  }
   m=line.match(/^(.+?): (posts ante|posts small blind|posts big blind|folds|checks|calls|raises|bets|ALLIN|RETURN|shows|mucks)(?: (.*))?$/);
   if(!m){if(line.trim())unknown++;continue;}
   const [_,name,kind,tail='']=m,p=players.get(name);if(!p){violations++;continue;}
-  const n=tail.match(/^[\d,.]+/),amount=n?money(n[0]):0, isHero=name==='Hero';
-  if(kind==='shows'||kind==='mucks'){if(isHero)heroShow=true;continue;}
-  if(!Number.isSafeInteger(amount)||(!['folds','checks','raises'].includes(kind)&&!n))violations++;
+  const isHero=name==='Hero';
+  if(kind==='shows'||kind==='mucks'){
+   if(isHero)heroShow=true;
+   const shown=tail.match(/^\[([^\]]+)\]/);
+   if(shown){
+     const cards=shown[1].trim().split(/\s+/);
+     if(cards.length!==2||exposed.has(name)&&cards.some(c=>!exposed.get(name).includes(c)))faults.add('invalid_cards');
+     exposed.set(name,cards);checkCards();
+   }
+   continue;
+  }
+  if(showdown&&kind!=='RETURN')violations++;
+  const raise=kind==='raises'?tail.match(/^([\d,.]+) to ([\d,.]+)$/):null;
+  const amount=kind==='folds'||kind==='checks'?(tail?NaN:0):money(raise?raise[1]:tail);
+  if(!Number.isSafeInteger(amount)||amount===0&&!['folds','checks','posts ante','posts small blind'].includes(kind)){
+    faults.add('invalid_amount');continue;
+  }
   if(kind.startsWith('posts')){
-   if(isHero&&kind==='posts ante')antePaid+=amount;
+   if(kind==='posts ante'){
+     if(p.antePosted||ante>0&&amount!==Math.min(ante,p.stack-p.tot))faults.add('ambiguous_ante');
+     p.antePosted=true;
+     if(isHero)antePaid+=amount;
+   }else{
+     const expected=kind==='posts small blind'?sb:bb;
+     if(amount!==Math.min(expected,p.stack-p.tot))faults.add('blind_mismatch');
+   }
    if(p.tot+amount>p.stack||street!=='pre'||blinds[kind])violations++;
    p.tot+=amount;pot+=amount;
    if(kind!=='posts ante'){p.put+=amount;streetMax=Math.max(streetMax,p.put);blinds[kind]=name;}
    continue;
   }
   if(kind==='RETURN'){
+   closeRound();
    if(sampler)studyHistory.push({street,actor:positionOf(name),action:'return',chipsAdded:-chips(amount),streetTotalChips:chips(p.put-amount),token:null});
-   p.tot-=amount;p.put-=amount;pot-=amount;if(p.tot<0||p.put<0)violations++;continue;
+   p.tot-=amount;p.put-=amount;pot-=amount;
+   streetMax=Math.max(...seats.map(seat=>seat.put));if(p.tot<0||p.put<0)violations++;continue;
   }
+  if(p.tot>=p.stack)violations++;
+  acted.add(name);
   events++;
   const toCall=Math.max(0,streetMax-p.put),potBefore=pot,putBefore=p.put,activeCount=active.size,priorStreetAgg=streetAgg;
   let action=kind==='folds'?'fold':kind==='checks'?'check':kind==='calls'?'call':kind==='raises'?'raise':kind==='bets'?'bet':'allin',delta=0,allin=kind==='ALLIN';
-  if(kind==='raises'){let to=tail.match(/ to ([\d,.]+)/);if(!to){violations++;continue;}delta=money(to[1])-p.put;}
+  if(kind==='raises'){
+   const target=raise?money(raise[2]):NaN;
+   if(!Number.isSafeInteger(target)||target!==streetMax+amount){faults.add('raise_mismatch');continue;}
+   delta=target-p.put;
+  }
   else if(['calls','bets','ALLIN'].includes(kind))delta=amount;
+  if(allin&&p.tot+delta!==p.stack)faults.add('allin_mismatch');
   if(allin){action=p.put+delta>streetMax?(streetMax>0?'raise':'bet'):'call';}
   if(action==='raise'||action==='bet'){if(delta<=toCall)violations++;}
   if(action==='call'&&(delta<=0||delta>toCall||delta<toCall&&p.tot+delta!==p.stack))violations++;
@@ -189,6 +256,10 @@ function finish(lines,large,flag){
   if(delta){p.put+=delta;p.tot+=delta;pot+=delta;streetMax=Math.max(streetMax,p.put);if(p.tot>p.stack+2)violations++;}
   lastAction={name,action,events};
  }
+ closeRound();
+ if(ante>0&&!seats.some(p=>p.antePosted))faults.add('ambiguous_ante');
+ if(active.size>1&&street!=='river')faults.add('missing_runout');
+ for(const reason of faults)flag(reason);
  const incomplete=!heroSeat||!heroHole||!/^([2-9TJQKA][cdhs]) ([2-9TJQKA][cdhs])$/.test(heroHole)||heroHole.slice(0,2)===heroHole.slice(3)||!hasSummary||totalPot===null;
  if(![pot,allCollected].every(Number.isSafeInteger)||totalPot!==null&&!Number.isSafeInteger(totalPot))violations++;
  const mismatch=totalPot!==null&&Math.abs(pot-totalPot)>2,payoutMismatch=Math.abs(pot-allCollected)>2;
@@ -198,7 +269,7 @@ function finish(lines,large,flag){
  if(incomplete)flag('incomplete');
  if(missingBlind)flag('missing_blind');
  if(wrongPosition)flag('position_mismatch');
- if(unknown||violations||mismatch||payoutMismatch){
+ if(faults.size||unknown||violations||mismatch||payoutMismatch){
    flag('unreconciled');
    if(unknown)flag('unknown_action');
    if(violations)flag('illegal_state');
@@ -210,8 +281,8 @@ function finish(lines,large,flag){
  }
  if(incomplete||missingBlind||wrongPosition)return;
  flag('valid_NLH');const net=(heroCollected-heroSeat.tot)/bb,stack=heroSeat.stack/bb,bin=bins(stack);
+ dataset.observeAccepted(lines);
  if(sampler){
-   sampler.observeAccepted(lines);
    const result={wholeHandNetBB:+net.toFixed(4),lastStreet:heroRiverSaw?'river':heroTurnSaw?'turn':heroFlopSaw?'flop':'pre',showdown:heroShow,collectedChips:chips(heroCollected)};
    for(const candidate of pendingStudy)sampler.offer({...candidate,result});
  }
@@ -251,7 +322,8 @@ function consume(lines,row,large){
  }
  if(sampler){console.log(JSON.stringify(sampler.render(studyMode,quality)));return;}
  for(const v of Object.values(groups)){v.netBB=+v.netBB.toFixed(3);v.squares=+v.squares.toFixed(3);}
- const legacy=options.includes('--v1');
+ const legacy=!options.includes('--v2');
+ const {datasetDigest}=dataset.render('decisions',quality);
  const g=Object.fromEntries(Object.entries(groups).filter(([k])=>!k.startsWith('pre_first|')&&
    !(legacy&&/^(position_start|saw_flop|first_context|unopened|open_faced|clean_open_faced|three_bet_response|opener_faced_three_bet|hero_bet_size|street_response)\|/.test(k))));
  const v2={coverage,clusters:clusters.render(),tournamentContext:{stage:'unknown',ICM:'unknown',PKO:'unknown'},
@@ -259,5 +331,5 @@ function consume(lines,row,large){
      actionNet:'Sum by chosen action, conditional on observed selection. Divide by actions[action] for mean.',
      river_closed_call:'Incremental collected minus final call only, excludes sunk contributions',
      context:'position | hero starting BB | HU effective street-start BB after antes or unknown | active including hero | hero ante | optional opener position and raise-to BB band'}};
- console.log(JSON.stringify({schemaVersion:legacy?1:2,source:'CoinPoker completed hand histories',scope:'NLH tournament chip results, not financial ROI or solver EV',quality,distinctTournamentIds:tour.size,months,groups:g,...(legacy?{}:v2),...(includeExamples?{examples}:{})}));
+ console.log(JSON.stringify({schemaVersion:legacy?1:2,datasetDigest,source:'CoinPoker completed hand histories',scope:'NLH tournament chip results, not financial ROI or solver EV',quality,distinctTournamentIds:tour.size,months,groups:g,...(legacy?{}:v2),...(includeExamples?{examples}:{})}));
 })().catch(()=>{console.error('Review stopped: check completed input files and import limits.');process.exitCode=1;});

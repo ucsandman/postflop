@@ -7,6 +7,7 @@ estimate monetary ROI, call a model, or upload data. The input files are opened
 read-only. Use for post-session study only.
 
     node coach/coinpoker-review.cjs part1.txt part2.txt > review.json
+    node coach/coinpoker-review.cjs --v2 part1.txt part2.txt > coverage.json
     node coach/coinpoker-review.cjs --examples --confirm-client-closed part1.txt part2.txt > private-review.json
     node --test coach/coinpoker-review.test.cjs
 
@@ -19,8 +20,35 @@ Use synthetic fixtures for development.
 ## Aggregate schema v2
 
 Run only after closing the client. Keep receipts private, including file hashes.
-Use `--v1` for the original aggregate shape. Both versions use the current
-validation rules. Decision, outcome and grade packets retain schema v1.
+The default and `--v1` retain the original aggregate fields. Use `--v2` for
+the expanded coverage and analytics below. Both versions add `datasetDigest`
+using the same order-independent accepted-hand receipt as schema 1 study
+packets. Compare these digests locally before combining reports. Matching
+quality counts alone cannot establish that the inputs match. The digest
+covers accepted normalized lines only, excludes subsequent duplicate IDs,
+and does not authenticate the source. A change to which duplicate occurs
+first may change it. Keep even this single digest private. Decision, outcome
+and grade packets retain schema 1.
+
+### Validation scope for all modes
+
+* Chip amounts use complete unsigned tokens with up to two decimals and
+  optional thousands grouping. Header blinds must match posts capped by
+  remaining chips. A declared positive ante requires a recorded ante and
+  checks each ante amount up to the remaining stack. Ante payer rules and
+  tournament structure are not inferred.
+* `raises X to Y` requires X to equal the increase over the prior wager.
+  `ALLIN` is an incremental amount consuming the remaining stack before
+  returns. Continuing players with chips must match outstanding wagers
+  and act when multiple stacks can act. Folded seats cannot collect.
+* Street boards extend the previous visible cards. Check for collisions
+  with Hero and explicit two-card reveals. Multiple runouts, inconsistent
+  boards, ambiguous amount suffixes and unknown action syntax are quarantined.
+* Main and side pot awards reconcile in total. The importer cannot certify
+  side-pot eligibility, showdown winners, complete turn order, minimum raise
+  or reopening rules. A reconciled hand has passed these checks only.
+
+### Additional v2 fields
 
 * `coverage.files` follows argument order (one-based index, no paths). Bytes
   and SHA-256 cover the original file. Missing or failed reads have null hashes.
