@@ -16,4 +16,4 @@ jobs:
       - name: Native solver CLI tests
         run: cargo test --locked --release -p solver-cli
       - name: Offline history importer tests
-        run: node --test coach/coinpoker-review.test.cjs
+        run: node --test coach/*.test.cjs

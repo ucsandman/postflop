@@ -126,3 +126,45 @@ missing ICM information and PKO bounty EV are not automatically solved.
 Keep decisions and outcomes private, never as public Git fixtures, and refrain
 from forwarding either to external AI providers without the player's
 authorization. All repository tests use fictional data.
+### Record the review before unblinding
+
+A reviewer should inspect only the decision file. Ask it to produce a JSON object
+with exactly `schemaVersion: 1`, the input `pairingDigest`, and `grades` covering
+every opaque decision ID exactly once. Each grade has only:
+
+- `id`: the opaque decision ID from the blind file;
+- `status`: `hypothesis` or `unknown`;
+- `preferredActions`: an array of coarse action families (fold, check, call,
+  bet, raise, allin); an unknown grade must have an empty array;
+- `rationale`: concise reasoning from facts visible at the decision;
+- `assumptions`: an array of explicit assumptions.
+
+Reviewer instructions: do not open outcomes, the original raw history, or
+future cards. A preflop, multiway, PKO or missing-ICM decision without an
+appropriate model can be unknown. Prefer unknown over unsupported certainty.
+If a model is available, independently inspect its ranges and convergence.
+Keep actual solver evidence separately; this grade schema is a hypothesis
+contract, not a claim that a given action was uniquely optimal or +EV.
+
+Lock the grades in a distinct file before examining outcomes:
+
+    node coach/grade-review.cjs --confirm-client-closed lock decisions.json grades.json > locked-review.json
+
+Then join the sealed review to the separate outcome file:
+
+    node coach/grade-review.cjs --confirm-client-closed unblind locked-review.json outcomes.json > joined-review.json
+
+The lock checks exact ID coverage and grade shape, records a digest of the
+blind decisions, and seals the grades. A mismatched dataset/pairing receipt,
+missing ID, duplicate or changed lock refuses to unblind. These are integrity
+checks against accidental file edits, not authentication or proof that the
+reviewer was honestly blind.
+
+The joined report counts hypothesis agreement/disagreement/unknown by
+cohort, and shows both chosen action and observed chips. Those counts refer to
+the deliberately balanced sample, not population frequencies. Action-family
+agreement ignores size unless the reviewer explicitly chose all-in; a
+different action is a study lead, not an error established by equilibrium.
+Realized results remain separate from decision quality. Consult aggregate
+frequencies and a suitable solver/model before deriving drills. No wagering
+or future profit is predicted.
