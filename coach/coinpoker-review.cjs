@@ -152,11 +152,14 @@ function finish(lines,large,flag){
   }
   if(showdown&&kind!=='RETURN')violations++;
   const raise=kind==='raises'?tail.match(/^([\d,.]+) to ([\d,.]+)$/):null;
-  const amount=kind==='folds'||kind==='checks'?(tail?NaN:0):money(raise?raise[1]:tail);
+  const forcedAllin=kind.startsWith('posts ')&&tail.match(/^([\d,.]+) (?:and is )?all[ -]?in$/i);
+  const amount=kind==='folds'||kind==='checks'?(tail?NaN:0):money(forcedAllin?.[1]??raise?.[1]??tail);
   if(!Number.isSafeInteger(amount)||amount===0&&!['folds','checks','posts ante','posts small blind'].includes(kind)){
     faults.add('invalid_amount');continue;
   }
   if(kind.startsWith('posts')){
+   // Blinds are paid from the stack remaining after any ante.
+   if(forcedAllin&&(amount<=0||amount!==p.stack-p.tot))faults.add('allin_mismatch');
    if(kind==='posts ante'){
      if(p.antePosted||ante>0&&amount!==Math.min(ante,p.stack-p.tot))faults.add('ambiguous_ante');
      p.antePosted=true;
