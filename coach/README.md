@@ -7,7 +7,7 @@ estimate monetary ROI, call a model, or upload data. The input files are opened
 read-only. Use for post-session study only.
 
     node coach/coinpoker-review.cjs part1.txt part2.txt > review.json
-    node coach/coinpoker-review.cjs --examples part1.txt part2.txt > private-review.json
+    node coach/coinpoker-review.cjs --examples --confirm-client-closed part1.txt part2.txt > private-review.json
     node --test coach/coinpoker-review.test.cjs
 
 `--examples` adds private hand IDs, hero hole cards and validation-error
@@ -16,7 +16,54 @@ permission. Neither the input nor output belongs in a public Git repository.
 The default report is aggregate-only and never includes opponent identities.
 Use synthetic fixtures for development.
 
-## Schema v1
+## Aggregate schema v2
+
+Run only after closing the client. Keep receipts private, including file hashes.
+Use `--v1` for the original aggregate shape. Both versions use the current
+validation rules. Decision, outcome and grade packets retain schema v1.
+
+* `coverage.files` follows argument order (one-based index, no paths). Bytes
+  and SHA-256 cover the original file. Missing or failed reads have null hashes.
+  Empty, unrecognized, partial (nonblank preamble), missing and unreadable
+  files set exit 1. Inspect the aggregate receipt for usable prefixes. Packet
+  modes withhold output on these errors. Unrecognized text within a block
+  belongs to that hand. A successful read does not imply complete coverage.
+* Each CoinPoker hand marker counts once. Headers = unique + duplicates +
+  unidentified. First parseable ID wins across files, even if rejected.
+  Headers = accepted + duplicates + unsupported + quarantined (including
+  unidentified). Reasons overlap. Each rejected block has one combination.
+  Unsupported game labels are allowlisted to prevent input text leaking.
+  Dates and months cover accepted hands in export-local calendar time only.
+* Streaming keeps one hand (up to 1,024 lines and 256 Ki UTF-16 code units).
+  Oversize blocks are quarantined. Exact deduplication stores up to one million
+  IDs and tournament summaries up to 500,000 group/ID pairs. Exceeding either
+  limit stops the run without a report.
+* `position_start` covers all accepted hands. `first_context` covers first
+  preflop decisions. The latter and `unopened`, `open_faced`,
+  `clean_open_faced` and `opener_faced_three_bet` use the pipe-separated
+  fields in `measures.context`. Effective is the smaller of two active
+  starting stacks after antes (blind and street commitments included).
+  Three or more active players give unknown. Active includes all-ins.
+  Open size uses the study sampler bands with 0.01 BB tolerance.
+* `open_faced` includes exactly one raise before Hero's first decision.
+  Clean excludes both limps and callers. `three_bet_response` counts
+  responses to one raise with chips beyond the call for Hero and at least
+  one rival able to cover more. Raises are observed three-bets. This is
+  a chip-based filter and does not reconstruct reopening rights.
+  `opener_faced_three_bet` includes Hero opening over limps.
+* `saw_flop` records heads-up or multiway at flop entry. `street_response`
+  splits the first bet or raise faced each street by street, flop entry,
+  current field and bet fraction of pot immediately before that bet.
+  Raises have their own label. `hero_bet_size` splits bets by street,
+  current field and fraction. Action sums describe selected hands only.
+* `clusters.rollups` groups by tournament ID within each split, including
+  months. The range recomputes hand-weighted BB/100 dropping one ID at a
+  time. It measures sensitivity only. Positive cluster sums describe
+  observed hands, never tournament finishes. Hypotheses rank up to five
+  position/starting-stack groups by lowest total observed BB, even when
+  positive. No payout, stage, ICM or bounty assumptions are made.
+
+## Shared aggregate fields
 
 * `quality`: number of seen headers, duplicates (global hand-ID deduplication),
   unsupported variants, rejected hands, and `valid_NLH`. A row is included

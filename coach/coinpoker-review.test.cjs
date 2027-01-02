@@ -10,7 +10,7 @@ function run(t,contents,examples=false){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'completed-hands-'));
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const fixture=path.join(dir,'fictional.txt');fs.writeFileSync(fixture,contents);
- const args=[cli,...(Array.isArray(examples)?examples:examples?['--examples']:[]),fixture];
+ const args=[cli,...(Array.isArray(examples)?examples:examples?['--examples','--confirm-client-closed']:[]),fixture];
  const r=spawnSync(process.execPath,args,{encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);assert.equal(fs.readFileSync(fixture,'utf8'),contents);
  return JSON.parse(r.stdout);
@@ -91,7 +91,7 @@ Total pot 420
 `;
 test('unopened BTN raise, pot and payout in hundredths; output aggregate-only by default',t=>{
  const d=run(t,A);
- assert.equal(d.schemaVersion,1);assert.equal(d.quality.valid_NLH,1);
+ assert.equal(d.schemaVersion,2);assert.equal(d.quality.valid_NLH,1);
  assert.equal(d.groups['RFI|BTN'].actions.raise,1);
  assert.equal(d.groups.overall.netBB,1.7);assert.equal(d.groups.overall.vpip,1);
  assert.equal(d.groups.overall.pfr,1);assert.equal(d.examples,undefined);
@@ -225,6 +225,7 @@ test('study output requires explicit closed-client acknowledgment and incompatib
  const f=path.join(dir,'fictional.txt');fs.writeFileSync(f,A);
  for(const args of [
  ['--study-decisions'],
+ ['--examples'],
  ['--study-decisions','--study-outcomes','--confirm-client-closed'],
  ['--study-decisions','--examples','--confirm-client-closed'],
  ['--study-decisions','--confirm-client-closed','--study-limit=999'],
@@ -241,4 +242,72 @@ test('pairing receipt changes if accepted hand content changes while IDs are unc
  assert.equal(before.decisions[0].id,after.outcomes[0].id);
  assert.notEqual(before.datasetDigest,after.datasetDigest);
  assert.notEqual(before.pairingDigest,after.pairingDigest);
+});
+
+test('receipt covers original bytes, duplicate overlap, unknown formats and missing inputs privately',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'receipt-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const bad=A.replace('#1:', '#77:').replace('Hero: raises','Hero: checks\nHero: raises')
+   .replace('Total pot 280','Total pot 281').replace('collected 280','collected 270');
+ const bytes='\uFEFF'+A.replaceAll('\n','\r\n');
+ const paths=[bytes,A+bad+B.replace('NLH','private-name')+'CoinPoker Hand #oops\n','garbage',''].map((s,i)=>{
+   const file=path.join(dir,'private-name'+i);
+   fs.writeFileSync(file,s);return file;
+ });
+ paths.push(path.join(dir,'private-name-missing'));
+ const r=spawnSync(process.execPath,[cli,...paths],{encoding:'utf8'});
+ assert.equal(r.status,1);
+ assert.doesNotMatch(r.stdout+r.stderr,/private-name|fictional|As 2s|#77/);
+ const {coverage:c}=JSON.parse(r.stdout);
+ assert.deepEqual(c.files.map(x=>x.status),['read','read','unrecognized','empty','missing']);
+ assert.equal(c.files[0].bytes,Buffer.byteLength(bytes));
+ assert.equal(c.files[0].sha256,require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
+ assert.deepEqual([c.headers,c.unique,c.duplicates,c.unidentified,c.accepted,c.quarantined,c.unsupported],[5,3,1,1,1,2,1]);
+ assert.equal(c.files[1].duplicates,1);
+ assert.equal(c.reasonCombinations['illegal_state+payout_mismatch+pot_mismatch'],1);
+});
+test('oversize, date and incomplete quarantines recover at next header',t=>{
+ const d=run(t,A.replace('Hero: raises','x'.repeat(300000)+'\nHero: raises')+
+   B.replace('01/01','02/30')+C.split('*** SUMMARY')[0]+D);
+ assert.deepEqual(d.coverage.reasons,{oversized:1,invalid_date:1,incomplete:1});
+ assert.equal(d.coverage.accepted,1);
+});
+test('clean first response, HU effective after antes and multiway with callers',t=>{
+ const short=B.replace('fictional-BTN (3,000','fictional-BTN (1,010');
+ const multi=B.replace('#2:', '#33:').replace('fictional-SB: folds','fictional-SB: calls 150')
+   .replaceAll('Hero: checks','fictional-SB: checks\nHero: checks')
+   .replace('Hero: calls 200','fictional-SB: calls 200\nHero: calls 200').replaceAll('880','1230');
+ const {groups:g}=run(t,short+multi+D+C);
+ assert.equal(g['clean_open_faced|BB|20-40bb|<=10bb|2|<=0.1bb|BTN|<=2'].actions.call,1);
+ assert.equal(g['open_faced|BB|20-40bb|unknown|3|<=0.1bb|BTN|<=2'].n,2);
+ assert.equal(Object.keys(g).filter(k=>k.startsWith('clean_open_faced|')).length,2);
+ assert.equal(g['three_bet_response|BB'].actions.raise,1);
+ assert.equal(g['saw_flop|MW'].n,1);
+ assert.equal(g['saw_flop|HU'].n,1);
+ assert.equal(g['street_response|river|MW|MW|<=35%'].actions.call,1);
+ assert.equal(g['street_response|river|HU|HU|35-75%'].actionNet.call,-4.1);
+ assert.equal(g['river_closed_call|35-75%'].netBB,-2);
+});
+test('opener faces three-bet and folds, own bet fraction uses pot before bet',t=>{
+ const raised=A.replace('fictional-BB: folds\nHero: RETURN 100','fictional-BB: raises 300 to 500\nHero: folds\nfictional-BB: RETURN 300')
+   .replace('Hero collected','fictional-BB collected').replaceAll('280','480');
+ const bet=B.replace('Hero: checks\nfictional-BTN: bets 200\nHero: calls 200','Hero: bets 200\nfictional-BTN: calls 200');
+ const {groups:g}=run(t,raised+bet);
+ assert.equal(g['opener_faced_three_bet|BTN|20-40bb|20-40bb|2|<=0.1bb'].actions.fold,1);
+ assert.equal(g['hero_bet_size|river|HU|35-75%'].n,1);
+});
+test('tournament deletion recomputes hand-weighted rates and dates across months',t=>{
+ const d=run(t,A+A.replace('#1:', '#91:')+B.replace('01/01','03/02'));
+ assert.equal(d.coverage.firstDate,'2026/01/01');
+ assert.equal(d.coverage.lastDate,'2026/03/02');
+ assert.deepEqual(d.coverage.acceptedMonths,{'2026/01':2,'2026/03':1});
+ const {rollups,hypotheses}=d.clusters;
+ assert.deepEqual(rollups.overall.omitOneTournamentBB100,[-410,170]);
+ assert.equal(rollups.overall.observedBB100,-23.3333);
+ assert.equal(rollups['month|2026/01'].omitOneTournamentBB100,null);
+ assert.equal(hypotheses[0].group,'position_start|BB|20-40bb');
+ assert.equal(hypotheses[0].evidence.hands,1);
+ const v1=run(t,A,['--v1']);
+ assert.equal(v1.schemaVersion,1);assert.equal(v1.coverage,undefined);
+ assert.equal(v1.groups['position_start|BTN|20-40bb'],undefined);
 });
