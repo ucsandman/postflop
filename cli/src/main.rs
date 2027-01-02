@@ -1,5 +1,6 @@
 //! `solver`: command-line front end for the postflop solving engine.
 
+mod inspect;
 mod show;
 mod solve;
 
@@ -29,6 +30,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let json_errors = matches!(&cli.command, Command::Show(args) if args.json);
     let result = match cli.command {
         Command::Solve(args) => solve::run(args),
         Command::Show(args) => show::run(args),
@@ -36,7 +38,11 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            if json_errors {
+                eprintln!("{}", serde_json::json!({"schema_version": 1, "status": "error", "error": e}));
+            } else {
+                eprintln!("error: {e}");
+            }
             ExitCode::FAILURE
         }
     }

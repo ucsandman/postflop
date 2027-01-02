@@ -253,6 +253,54 @@ solver show --solution solution.json --line "check,bet:50" --combo AhKh
 config, validates the file against it, and renders a 13×13 rank grid (or one
 combo's full action distribution).
 
+#### Offline agent inspection (JSON)
+
+Use the same CLI after a completed hand, against a saved solution of an explicit
+heads-up postflop model; no service or model API is required.
+
+```sh
+solver show --solution fixture-river.json --json
+solver show --solution fixture-river.json --json --line-chips "check,bet:10" --combo KcKd --with-ev
+```
+
+The first command emits one versioned JSON object describing the root and its
+actions. The second selects the exact OOP decision after an IP bet **to 10 chips**,
+then reports the saved action probabilities and computes conditional EVs for
+the specified combo. `--line-chips` uses exact street totals (`bet:CHIPS`,
+`raise:CHIPS`), not percent or incremental chips; dealt cards form separate
+steps (e.g. `check,check,Ah` in a turn-start tree). Every action exposes
+`token_chips`, `amount_to_chips`, `chips_added`, and `percent_of_pot`
+(the raise sizing is measured against the post-call pot). All-in is a separate
+token. The legacy `--line` still means rounded percent; in JSON mode ambiguous
+matches and empty steps error instead of guessing. Unoffered sizes and blocked
+combos fail rather than substitute another action or hand.
+
+The response includes the full saved assumptions (ranges, board, stacks, sizing,
+locks and optional tournament structure); measured-at-save convergence and
+whether its target was met; `payoff_unit` (`chips` or `cste`, chip-scaled
+tournament equity); and `node.actions`. Frequencies are fractions, not
+percentages. `range_frequency` weights the live combos by conditional reach
+with card removal. `combo_frequency` is the saved average-strategy probability
+for that exact combo, or null if no combo was selected. `--with-ev` is optional
+because evaluating subtrees can be expensive; it computes each forced action's
+EV assuming both sides follow the saved strategy afterwards, not a new solve.
+EVs are null when not requested or no compatible opponent reach exists.
+Zero own-strategy reach is explicitly flagged; any available EV then is
+counterfactual. Root EVs and convergence are saved metadata, not remeasured by
+inspection; a stale or hand-edited file is not proof of an actual equilibrium.
+
+This is a local **post-session study** interface. It does not reconstruct
+preflop or multiway strategy, determine ranges from actual opponent hole cards,
+or infer a missing tournament payout/stack structure or bounty value. Supply
+ranges and modeled sizings deliberately, compare sensitivity across credible
+assumptions, and refuse unsupported spots. Do not use it for live play or claim
+that a frequency deviation alone caused observed losses. Apply a convergence
+quality threshold appropriate to the decision before citing model results.
+
+Runtime errors write a versioned JSON diagnostic on stderr and exit nonzero
+with empty stdout; argument-parse errors retain Clap's normal stderr usage.
+The text output and solution-file format are unchanged.
+
 ### Browser workbench
 
 Hosted at [postflop-workbench.vercel.app](https://postflop-workbench.vercel.app),
