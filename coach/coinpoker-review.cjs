@@ -6,7 +6,7 @@
 const {receipt,classify,scan}=require('./review-coverage.cjs');
 const Clusters=require('./review-clusters.cjs');
 const clusters=new Clusters(),coverage={...receipt(),files:[]};
-const {StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips}=require('./study-sampler.cjs');
+const {preflopBringIn,StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips}=require('./study-sampler.cjs');
 const options=process.argv.slice(2);
 const includeExamples=options.includes('--examples');
 const decisionMode=options.includes('--study-decisions'), outcomeMode=options.includes('--study-outcomes');
@@ -68,6 +68,9 @@ function finish(lines,large,flag){
  const note=(k,act,more={})=>spot.push([k,act,more]);
  const acted=new Set(), faults=new Set(), exposed=new Map();
  let showdown=false;
+ function bringIn(){
+   return preflopBringIn(bb,seats.filter(s=>active.has(s.player)).map(s=>({put:s.put,behind:s.stack-s.tot})));
+ }
  function closeRound(){
    if(active.size<2)return;
    const live=seats.filter(p=>active.has(p.player)&&p.tot<p.stack);
@@ -79,7 +82,8 @@ function finish(lines,large,flag){
  }
  let flopType=null,betBand='unknown',antePaid=0;
  const fraction=x=>x<=.35?'<=35%':x<=.75?'35-75%':x<=1.25?'75-125%':'>125%';
- for(let line of lines.slice(2)){
+ for(let i=2;i<lines.length;i++){
+  const line=lines[i];
   if(line==='*** SUMMARY ***'){summary=true;hasSummary=true;continue;}
   if(summary){
    const total=line.match(/^Total pot ([\d,.]+)(?:\s*\|.*)?$/);
@@ -112,8 +116,7 @@ function finish(lines,large,flag){
    continue;
   }
   if(line.startsWith('*** HOLE CARDS')){
-    // A short posted big blind does not lower the bring-in for two live stacks.
-    if(seats.filter(p=>p.tot<p.stack).length>=2)streetMax=Math.max(streetMax,bb);
+    streetMax=bringIn();
     continue;
   }
   if(line.startsWith('*** SHOWDOWN')){closeRound();showdown=true;continue;}
@@ -177,6 +180,15 @@ function finish(lines,large,flag){
    delta=target-p.put;
   }
   else if(['calls','bets','ALLIN'].includes(kind))delta=amount;
+  // Some exports show the nominal call and immediately refund the
+  // unmatchable excess. Normalize the pair without modifying receipt lines.
+  if(street==='pre'&&streetMax<bb&&kind==='calls'&&delta>toCall&&p.put+delta===bb&&p.tot+delta<=p.stack){
+    const refund=lines[i+1]?.match(/^(.+?): RETURN ([\d,.]+)$/);
+    if(refund?.[1]===name&&money(refund[2])===delta-toCall){
+      delta=toCall;
+      i++;
+    }
+  }
   if(allin&&p.tot+delta!==p.stack)faults.add('allin_mismatch');
   if(allin){action=p.put+delta>streetMax?(streetMax>0?'raise':'bet'):'call';}
   if(action==='raise'||action==='bet'){if(delta<=toCall)violations++;}
@@ -254,6 +266,7 @@ function finish(lines,large,flag){
   if(street==='pre'){if(action==='raise'||action==='bet'){raises++;openers.push(name);afterOpenCalls=0;if(raises===1)openSize=(p.put+delta)/bb;}else if(action==='call'){if(raises===0)limps++;else afterOpenCalls++;}}
   if(action==='raise'||action==='bet'){streetAgg=name;betBand=action==='bet'?fraction(delta/potBefore):'raise';}
   if(delta){p.put+=delta;p.tot+=delta;pot+=delta;streetMax=Math.max(streetMax,p.put);if(p.tot>p.stack+2)violations++;}
+  if(street==='pre'&&streetMax<=bb)streetMax=bringIn();
   lastAction={name,action,events};
  }
  closeRound();

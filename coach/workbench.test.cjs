@@ -200,3 +200,74 @@ test('schema 1 and 2 join the locked sample and fail on inconsistent coverage or
   fs.truncateSync(big,32*1024*1024+1);
   assert.throws(()=>main([flag,'queue',big]),/bounded/);
 });
+
+function shortBlind(id,encoding) {
+  const button=encoding==='button'?'Hero':'Button';
+  const small=encoding==='button'?'Small':'Hero';
+  const actions=encoding==='button'?'Hero: calls 100\nSmall: folds\nHero: RETURN 30':
+    'Button: folds\nHero: calls '+(encoding==='direct'?'20':'50\nHero: RETURN 30');
+  const pot=encoding==='button'?220:170;
+  return `CoinPoker Hand #${id}: NLH (50/100/10) 2026/01/01 12:00:00 EST
+Tournament 'Fiction' '${id}' 3-max Seat #1 is the button
+Seat 1: ${button} (3000 in chips)
+Seat 2: ${small} (3000 in chips)
+Seat 3: Short (80 in chips)
+${button}: posts ante 10
+${small}: posts ante 10
+Short: posts ante 10
+${small}: posts small blind 50
+Short: posts big blind 70
+*** HOLE CARDS ***
+Dealt to Hero [Ah Qh]
+${actions}
+*** FLOP *** [Ks 7d 2c]
+*** TURN *** [Ks 7d 2c] [8h]
+*** RIVER *** [Ks 7d 2c 8h] [3d]
+*** SHOWDOWN ***
+Hero collected ${pot} from pot
+*** SUMMARY ***
+Total pot ${pot}
+`;
+}
+
+test('short BB in a mixed queue uses nominal bring-in only with two actionable stacks',t=>{
+  const mixed=hand+shortBlind(8001,'button')+shortBlind(8002,'direct')+shortBlind(8003,'returned');
+  const {run,d,data,l,o,packet,save}=setup(t,mixed);
+  const pre=data.decisions.filter(p=>p.street==='pre');
+  assert.equal(data.quality.valid_NLH,4);
+  assert.equal(data.decisions.length,4);
+  assert.deepEqual(pre.map(p=>p.toCallChips).sort((a,b)=>a-b),[20,20,100]);
+  assert.equal(pre.find(p=>p.heroPosition==='BTN').toCallChips,100);
+  const outcomes=JSON.parse(fs.readFileSync(o)).outcomes;
+  for (const p of pre) {
+    const row=outcomes.find(r=>r.id===p.id);
+    assert.equal(row.chosen.chipsAdded,p.toCallChips);
+    assert.equal(row.result.collectedChips,p.heroPosition==='BTN'?220:170);
+    assert.ok(!p.actionHistory.some(a=>a.action==='return'));
+  }
+  const v2=packet('aggregate','--v2');
+  assert.match(run('report',d,l,o,v2),/schema 2 · Accepted dataset receipt matched/);
+  const aggregate=JSON.parse(fs.readFileSync(v2));
+  delete aggregate.datasetDigest;
+  assert.throws(()=>main([flag,'report',d,l,o,save('unbound',aggregate)]),/receipt/);
+  pre.find(p=>p.heroPosition==='BTN').toCallChips=70;
+  assert.throws(()=>main([flag,'queue',save('wrong',data)]));
+});
+
+test('effective preflop bring-in uses integer hundredths and preserves raises',()=>{
+  const {preflopBringIn}=require('./study-sampler.cjs');
+  const short={put:7001,behind:0},small={put:5000,behind:5000};
+  assert.equal(preflopBringIn(10000,[small,short,{put:0,behind:10000}]),10000);
+  assert.equal(preflopBringIn(10000,[small,short]),7001);
+  assert.equal(preflopBringIn(10000,[small,short,{put:14001,behind:0}]),14001);
+});
+
+test('balanced pot cannot substitute for the exact short-blind refund',t=>{
+  const missing=shortBlind(8101,'returned').replace('Hero: RETURN 30\n','').replaceAll('170','200');
+  const wrong=shortBlind(8102,'returned').replace('RETURN 30','RETURN 29').replaceAll('170','171');
+  const early=shortBlind(8103,'button').replace('calls 100','calls 70').replace('Hero: RETURN 30\n','');
+  const {data}=setup(t,hand+missing+wrong+early);
+  assert.equal(data.quality.valid_NLH,1);
+  assert.equal(data.quality.illegal_state,3);
+  assert.equal(data.decisions.length,1);
+});

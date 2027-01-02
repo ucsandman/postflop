@@ -17,6 +17,12 @@ function safeQuality(quality){
   }
   return clean;
 }
+// Active seats only, all amounts in integer hundredths. A short BB
+// establishes the nominal bring-in only while two stacks can still act.
+function preflopBringIn(bb,seats){
+  const high=Math.max(0,...seats.map(s=>s.put));
+  return seats.filter(s=>s.behind>0).length>=2?Math.max(bb,high):high;
+}
 const stackBand=bb=>bb<=10?'<=10':bb<=20?'10-20':bb<=40?'20-40':'>40';
 const sizeBand=bb=>bb<=2.01?'<=2':bb<=2.51?'2-2.5':bb<=3.01?'2.5-3':'>3';
 const digest=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -134,4 +140,4 @@ function streetRoot({seats,active,players,button,pot,board}){
   const behind=order.map(p=>players.get(p.player).stack-players.get(p.player).tot);
   return {activeCount:2,pot,effective:Math.min(...behind),heroRole:order[0].player==='Hero'?'OOP':'IP',board:board.slice()};
 }
-module.exports={safeQuality,samplingMethod,StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips,bbs};
+module.exports={preflopBringIn,safeQuality,samplingMethod,StudySampler,makePacket,streetRoot,stackBand,sizeBand,chips,bbs};

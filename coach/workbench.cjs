@@ -3,7 +3,7 @@
 // before opening either results file or inspecting any saved solution.
 const {isDeepStrictEqual: same} = require('node:util');
 const {lock, unblind, readLocal} = require('./grade-review.cjs');
-const {stackBand, safeQuality, samplingMethod} = require('./study-sampler.cjs');
+const {preflopBringIn, stackBand, safeQuality, samplingMethod} = require('./study-sampler.cjs');
 
 const positions = ['SB','BB','UTG','UTG+1','UTG+2','LJ','HJ','CO','BTN','BTN/SB'];
 const streets = ['pre','flop','turn','river'];
@@ -46,8 +46,9 @@ function validateSpot(p) {
   const rounded = x=>Number(x.toFixed(4));
   check(same(p.effectiveRemainingRangeBB,{min:rounded(Math.min(...eff)),max:rounded(Math.max(...eff))})
     && p.effectiveRemainingBB === (eff.length===1 ? rounded(eff[0]) : null));
-  const high = Math.max(...p.seats.map(s=>s.committedThisStreetChips));
-  check(Math.min(cents(hero.stackBehindChips),cents(high)-cents(hero.committedThisStreetChips))===cents(p.toCallChips));
+  const active=p.seats.map(s=>({put:cents(s.committedThisStreetChips),behind:cents(s.stackBehindChips)}));
+  const high=p.street==='pre'?preflopBringIn(cents(bb),active):Math.max(...active.map(s=>s.put));
+  check(Math.min(cents(hero.stackBehindChips),high-cents(hero.committedThisStreetChips))===cents(p.toCallChips));
   let last = 0;
   check(Array.isArray(p.actionHistory));
   for (const a of p.actionHistory) {
@@ -153,6 +154,7 @@ function summary(a,d) {
   const bound=receipts.length>0;
   for (const rec of receipts) check(rec.datasetDigest===d.datasetDigest,'Aggregate dataset receipt mismatch');
   if (a.schemaVersion===2) {
+    check(Object.hasOwn(a,'datasetDigest'),'Schema 2 requires an aggregate dataset receipt');
     const c=a.coverage;
     check(c && c.accepted===n && c.headers===a.quality.headers && Array.isArray(c.files)
       && c.files.length && c.files.every(f=>f.status==='read' && digest(f.sha256) && count(f.accepted))
